@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- music-id-fetch for Linux: downloads the MusicBrainz and AcoustID data sets into a folder, checks every file, and
+       writes a line for each file finished, with the running total. On Windows the same work has a window
+       (MusicId.Fetch). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>music-id-fetch</AssemblyName>
+    <RootNamespace>Strongthium.MusicId.Fetch.Cli</RootNamespace>
+    <RuntimeIdentifiers>linux-x64</RuntimeIdentifiers>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <!-- The runtime isn't inside it: the .NET 10 Runtime (or a later one) on the computer runs it. -->
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
+  <!-- A release is the one program: no debug symbols beside it. -->
+  <Target Name="LeaveOut" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb'" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MusicId.Core\MusicId.Core.csproj" />
+  </ItemGroup>
+</Project>

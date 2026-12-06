@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Everything of music-id that isn't a window or a web server: for now, finding and downloading the MusicBrainz and
+       AcoustID data sets and checking them. Kept apart so that each program and tests/ can use it. No packages: .NET
+       itself does the downloading, the checksums and the gzip. -->
+  <PropertyGroup>
+    <RootNamespace>Strongthium.MusicId</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MusicId.Tests" />
+  </ItemGroup>
+</Project>

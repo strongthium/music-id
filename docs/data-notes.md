@@ -1,0 +1,225 @@
+# Data notes
+
+What the MusicBrainz and AcoustID data sets look like, as checked on 2026-12-06 against the MusicBrainz export
+`20261205-002220` and the AcoustID files of 2026-12-03. Code that reads them follows this page. Example records here use
+made-up values.
+
+## MusicBrainz
+
+### Where
+
+`https://data.metabrainz.org/pub/musicbrainz/data/fullexport/`
+
+- `LATEST` is a small text file holding the newest folder's name, such as `20261205-002220`. There is also an empty
+  marker file `latest-is-<name>`. Only the last two exports are kept.
+- A new export appears twice a week, early on Wednesday and Saturday (UTC).
+- Each folder has `SHA256SUMS` and `MD5SUMS`, one line per file in the form `<hex> *<file>`, plus a `.asc` PGP
+  signature for every file. music-id checks `SHA256SUMS`.
+- The server accepts `Range` requests, so downloads can resume.
+
+### Files used
+
+| File | Size (20261205) | License (from the `COPYING` inside it) |
+|---|---|---|
+| `mbdump.tar.bz2` | 7,813,886,183 bytes | CC0 1.0 |
+| `mbdump-derived.tar.bz2` | 534,860,272 bytes | CC BY-NC-SA 3.0 US |
+| `mbdump-cover-art-archive.tar.bz2` | 173,155,189 bytes | CC BY-NC-SA 3.0 US |
+
+Not used: `mbdump-edit` (16 GB), `mbdump-editor`, `mbdump-stats`, `mbdump-cdstubs`, `mbdump-event-art-archive`,
+`mbdump-documentation`, `mbdump-wikidocs`.
+
+The cover-art dump is **CC BY-NC-SA 3.0 US**, like tags: MusicBrainz's download page and the export script both put it
+under that license, and its `COPYING` says so. So "this release has a front cover" is NC-SA data, the same as genres.
+
+### Archive layout
+
+- bzip2-compressed tar in the old GNU format (header magic `ustar  \0`). Names are short (under 100 bytes), but sizes
+  over 8 GB would use GNU's base-256 size field, so the reader handles it.
+- Every archive starts with the same five small files, then its tables in alphabetical order under `mbdump/`:
+
+  | Entry | Example |
+  |---|---|
+  | `TIMESTAMP` | `2026-12-05 00:22:21.855108+00` |
+  | `COPYING` | the license text |
+  | `README` | a short note |
+  | `REPLICATION_SEQUENCE` | `191009` |
+  | `SCHEMA_SEQUENCE` | `31` |
+
+- Cover-art tables keep their schema in the name: `mbdump/cover_art_archive.cover_art`.
+- Tables come in alphabetical order, so one pass over the stream reads them in a known order, and the reader can stop
+  once it has passed the last table it needs.
+- music-id checks `SCHEMA_SEQUENCE` and refuses an export whose schema it doesn't know, rather than misreading columns.
+
+### Table format
+
+PostgreSQL `COPY` text: one row per line, columns separated by a tab, `\N` for null, and backslash escapes (`\\`, `\t`,
+`\n`, `\r`, and octal forms) inside values. Columns are in the order of the `CREATE TABLE` statement in
+`admin/sql/CreateTables.sql` of the MusicBrainz server, schema 31.
+
+### Tables and columns
+
+Core dump (`mbdump.tar.bz2`, CC0). Columns music-id reads are in **bold**.
+
+| Table | Columns |
+|---|---|
+| `area` | **id**, gid, **name**, type, edits_pending, last_updated, begin/end date (6), ended, comment |
+| `iso_3166_1` | **area**, **code** |
+| `artist` | **id**, **gid**, **name**, sort_name, begin/end date (6), type, area, gender, comment, edits_pending, last_updated, ended, begin_area, end_area |
+| `artist_credit` | **id**, **name**, artist_count, ref_count, created, edits_pending, gid |
+| `artist_credit_name` | **artist_credit**, **position**, **artist**, **name**, **join_phrase** |
+| `recording` | **id**, **gid**, **name**, **artist_credit**, **length**, comment, edits_pending, last_updated, video |
+| `recording_gid_redirect` | **gid**, **new_id**, created |
+| `release` | **id**, **gid**, **name**, **artist_credit**, **release_group**, **status**, packaging, language, script, **barcode**, comment, edits_pending, quality, last_updated |
+| `release_gid_redirect` | **gid**, **new_id**, created |
+| `release_country` | **release**, **country**, **date_year**, **date_month**, **date_day** |
+| `release_unknown_country` | **release**, **date_year**, **date_month**, **date_day** |
+| `release_status` | **id**, **name**, parent, child_order, description, gid |
+| `release_label` | id, **release**, **label**, **catalog_number**, last_updated |
+| `label` | **id**, gid, **name**, … |
+| `release_group` | **id**, **gid**, name, artist_credit, **type**, comment, edits_pending, last_updated |
+| `release_group_primary_type` | **id**, **name**, parent, child_order, description, gid |
+| `release_group_secondary_type` | **id**, **name**, parent, child_order, description, gid |
+| `release_group_secondary_type_join` | **release_group**, **secondary_type**, created |
+| `medium` | **id**, **release**, **position**, **format**, name, edits_pending, last_updated, **track_count**, gid |
+| `medium_format` | **id**, **name**, parent, child_order, year, has_discids, description, gid |
+| `track` | id, gid, **recording**, **medium**, **position**, **number**, **name**, artist_credit, **length**, edits_pending, last_updated, is_data_track |
+| `genre` | id, gid, **name**, comment, edits_pending, last_updated |
+
+Derived dump (`mbdump-derived.tar.bz2`, CC BY-NC-SA 3.0 US):
+
+| Table | Columns |
+|---|---|
+| `tag` | **id**, **name**, ref_count |
+| `recording_tag`, `release_tag`, `release_group_tag`, `artist_tag` | **entity**, **tag**, **count**, last_updated |
+
+Cover-art dump (`mbdump-cover-art-archive.tar.bz2`, CC BY-NC-SA 3.0 US):
+
+| Table | Columns |
+|---|---|
+| `cover_art_archive.cover_art` | **id**, **release**, comment, edit, ordering, date_uploaded, edits_pending, mime_type, filesize, thumb sizes (3) |
+| `cover_art_archive.cover_art_type` | **id** (the image), **type_id** |
+| `cover_art_archive.art_type` | **id**, **name**, … (`1` is `Front`) |
+
+A release has a front cover when one of its images has type `Front`.
+
+Notes:
+
+- `recording_gid_redirect` and `release_gid_redirect` map merged MBIDs to the recording or release that replaced them.
+  AcoustID links often still name a merged recording, so music-id follows these redirects (core data, CC0) instead of
+  dropping those links.
+- The release group's first release date isn't in a core table (`release_group_meta` is in the derived dump), so
+  music-id works it out from the earliest `release_country` / `release_unknown_country` date of its releases. That
+  keeps `group.first` CC0.
+- `release_meta.cover_art_presence` is also in the derived dump; music-id uses the cover-art tables instead.
+
+## AcoustID
+
+### Where
+
+`https://data.acoustid.org/`
+
+- Folders by year and month: `/<yyyy>/<yyyy-mm>/<yyyy-mm-dd>-<table>-update.jsonl.gz`.
+- Every folder has an `index.json` listing its entries, with each file's exact size:
+  `[{"name":"2026-12-01-track-update.jsonl.gz","size":721249}, …]`.
+- There is no full dump and no checksum file. A download is checked against the size in `index.json` and the gzip
+  trailer (CRC-32 and length).
+- Every day from 2011-08-19 to 2026-12-05 is there, 5,588 days with no gaps, and every day has all seven tables (an
+  empty table is a 20-byte gzip file).
+- Tables published: `fingerprint`, `track`, `track_fingerprint`, `track_mbid`, `track_meta`, `meta`, `track_puid`.
+  music-id uses the first four.
+
+### Records
+
+One JSON object per line. There is no operation field: each line is the row as it stands after that day's change,
+inserts and updates alike. Fields that are false or null are left out (`disabled` appears only when true; `meta`
+leaves out empty tags). No deletions appear in the sample day.
+
+`fingerprint`: inserts only in the sample (12,955 rows, ids consecutive). No track is named here.
+
+```json
+{"id":100000001,"fingerprint":[-321664730,-272381642,…],"length":215,"created":"2026-12-03T00:00:17.458825+00:00"}
+```
+
+- `fingerprint` is Chromaprint's raw fingerprint as signed 32-bit integers: the same bits as `fpcalc -raw`, which
+  prints them unsigned.
+- About 7.9 values a second. AcoustID keeps at most 120 seconds: the longest in the sample has 948 values, the
+  average 851.
+- `length` is the song's length in seconds, not the fingerprint's.
+
+`track`: an AcoustID. Inserts only in the sample.
+
+```json
+{"id":80000001,"gid":"00000000-1111-2222-3333-444444444444","created":"2026-12-03T00:00:17.458825+00:00"}
+```
+
+`track_fingerprint`: which track a fingerprint belongs to. One row per fingerprint in the sample, written when the
+fingerprint is added. 2,521 of 12,955 attach a new fingerprint to an older track.
+
+```json
+{"track_id":80000001,"fingerprint_id":100000001,"submission_count":1,"created":"2026-12-03T00:09:35.542201+00:00"}
+```
+
+`track_mbid`: a link from a track to a MusicBrainz recording. The key is (`track_id`, `mbid`). 7,614 rows in the
+sample: 6,627 new links, 429 updated, 558 disabled. 4,406 rows are about tracks older than that day.
+
+```json
+{"track_id":80000001,"mbid":"55555555-6666-7777-8888-999999999999","submission_count":2,"created":"2026-12-03T…"}
+{"track_id":12000000,"mbid":"…","submission_count":0,"disabled":true,"created":"2011-09-02T…","updated":"2026-12-03T…"}
+```
+
+A link counts unless `disabled` is true. A later row for the same key replaces the earlier one.
+
+`meta` and `track_meta`: tags submitted with fingerprints (track, artist, album, album artist, track and disc number,
+year), with no link to MusicBrainz. Not used: answers come from MusicBrainz, and these are user-submitted. Skipping
+them saves 10 GB of downloads.
+
+`track_puid`: old MusicDNS PUIDs. Not used.
+
+### Sizes
+
+Compressed, all days through 2026-12-05:
+
+| Table | Total |
+|---|---|
+| `fingerprint` | 407.8 GB |
+| `track` | 2.6 GB |
+| `track_fingerprint` | 1.4 GB |
+| `track_mbid` | 1.1 GB |
+| `meta` (not used) | 5.8 GB |
+| `track_meta` (not used) | 4.4 GB |
+| `track_puid` (not used) | 0.2 GB |
+
+- The largest day is 2011-09-19 at 4.6 GB (four used tables). The first weeks of 2011 run 1.5 to 4.6 GB a day.
+- Recent days average 25 to 62 MB (2022–2026), up to about 300 MB.
+- Fingerprint files gunzip to about 2.3 times their size (sample: 52.8 MB to 121.9 MB).
+
+AcoustID's own figures for 2026-12-06: 77.1 million AcoustIDs, 95.2 million fingerprints, 23.6 million AcoustIDs
+linked to 22.5 million recordings.
+
+### What this means for building
+
+- A fingerprint's track comes from `track_fingerprint`, not from the fingerprint record. So the small tables can be
+  replayed first (about 5 GB), to learn which fingerprints belong to linked tracks, before the 408 GB of fingerprint
+  files are read once and only those fingerprints kept.
+- Links are often added later to old tracks (4,406 rows on the sample day). A fingerprint that wasn't kept can't be
+  recovered without reading its day's file again.
+- Track merges don't show in the sample: `track` has no `new_id` and no row was updated. Whether merges appear as new
+  `track_fingerprint` rows for older fingerprints is still to be seen.
+- Not yet checked: whether the 2011 files use the same record shapes (in 2011 AcoustID's fingerprint table still named
+  its track).
+
+## Licenses
+
+Each project's own words: the `COPYING` file inside each MusicBrainz export file, MusicBrainz's
+[data licenses](https://musicbrainz.org/doc/About/Data_License), and AcoustID's [license page](https://acoustid.org/license)
+(checked 2026-12-06).
+
+| Source | License | Credit |
+|---|---|---|
+| MusicBrainz core data (`mbdump`) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | none required; music-id names MusicBrainz anyway |
+| MusicBrainz tags and genres (`mbdump-derived`), cover-art index (`mbdump-cover-art-archive`) and every other export file | [CC BY-NC-SA 3.0 US](https://creativecommons.org/licenses/by-nc-sa/3.0/us/) (the `COPYING` says "3.0 US") | MusicBrainz, the MetaBrainz Foundation, `https://musicbrainz.org` |
+| AcoustID: `fingerprint`, `track`, `track_fingerprint`, `meta`, `track_meta`, `track_puid` | [CC BY-SA 3.0 Unported](https://creativecommons.org/licenses/by-sa/3.0/) | AcoustID and its contributors, `https://acoustid.org` |
+| AcoustID's MusicBrainz–AcoustID mapping (`track_mbid`) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | none required; music-id names AcoustID anyway |
+
+So a fingerprint answer mixes CC BY-SA (the fingerprint and its AcoustID) with CC0 (the link to MusicBrainz and the
+MusicBrainz data), plus CC BY-NC-SA for genres and the front-cover flag.

@@ -1,0 +1,142 @@
+# Builds, tests and releases music-id when the deploy branch is pushed to (a merge into deploy included).
+# master holds the source and nothing is built from it. The version is the one in VERSION (build.ps1 -Bump changes
+# it), and a version is released once: pushing to deploy without a new one fails. The organization allows only
+# actions pinned to a full commit SHA: the tag each one is pinned at is beside it.
+#
+# A release has one zip for each system, and every installed copy's update looks for these names, so they never
+# change: music-id-<version>-win-x64-needs-dotnet.zip and music-id-<version>-linux-x64-needs-dotnet.zip.
+name: Build and release
+
+on:
+  push:
+    branches: [deploy]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          # .NET 10, which the programs target and the tests run on, and the .NET 11 SDK, which builds.
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      # The window is Windows only, so Linux tests the rest.
+      - run: dotnet test tests/MusicId.Tests
+
+  build:
+    name: Build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          # The .NET 11 SDK builds it, for .NET 10.
+          dotnet-version: 11.0.x
+      - name: Publish
+        shell: bash
+        run: |
+          dotnet publish src/MusicId.Fetch -c Release -r win-x64 -o out/music-id-win-x64-needs-dotnet
+          dotnet publish src/MusicId.Fetch.Cli -c Release -r linux-x64 -o out/music-id-linux-x64-needs-dotnet
+          for dir in out/*/; do cp README.md LICENSE "$dir"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: music-id
+          path: out
+          if-no-files-found: error
+
+  # Fedora 45 comes with OpenSSL 4, which .NET can't use. With Microsoft's .NET, which brings no OpenSSL of its own, the
+  # command line says to install OpenSSL 3, and then runs.
+  fedora:
+    name: Command line on fedora:latest
+    needs: build
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: music-id
+          path: artifacts
+      - name: Without an OpenSSL .NET can use, it says what to install
+        run: |
+          dnf -y install libstdc++ libicu
+          curl -sSL https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+          bash dotnet-install.sh --channel 10.0 --runtime dotnet --install-dir /opt/dotnet
+          export DOTNET_ROOT=/opt/dotnet
+          app=artifacts/music-id-linux-x64-needs-dotnet/music-id-fetch
+          chmod +x "$app"
+          if [ -e /usr/lib64/libssl.so.3 ]; then
+            echo "OpenSSL 3 is here already: nothing to check"
+          else
+            set +e; "$app" --help 2> missing.txt; code=$?; set -e
+            cat missing.txt
+            [ "$code" = 1 ] || { echo "FAIL: exited $code, expected 1"; exit 1; }
+            grep -q 'dnf install openssl3-libs' missing.txt || { echo "FAIL: it didn't say what to install"; exit 1; }
+            dnf -y install openssl3-libs
+          fi
+          "$app" --help
+
+  release:
+    name: Release
+    needs: [test, build, fedora]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(tr -d ' \r\n' < VERSION)
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::v$version is already released. Raise the version (build.ps1 -Bump revision) and push again."
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: music-id
+          path: artifacts
+      - name: Pack
+        run: |
+          mkdir dist
+          cd artifacts
+          chmod +x music-id-linux-x64-needs-dotnet/music-id-fetch
+          ls -R
+          for dir in music-id-*/; do
+            dir=${dir%/}
+            suffix=${dir#music-id-}
+            name="music-id-$VERSION-$suffix"
+            mv "$dir" "$name"
+            zip -qr "../dist/$name.zip" "$name"
+          done
+          cd ../dist
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "music-id $VERSION" \
+            --notes "Built from $GITHUB_SHA on the deploy branch. music-id-win-x64 holds music-id-fetch.exe, the data downloader with a window, for Windows 10 and 11 on x64 PCs; it needs the .NET 10 Desktop Runtime or a later one. music-id-linux-x64 holds music-id-fetch for x64 Linux; it needs the .NET 10 Runtime or a later one (https://dotnet.microsoft.com/download/dotnet/10.0). The SHA-256 checksums are in SHA256SUMS."
