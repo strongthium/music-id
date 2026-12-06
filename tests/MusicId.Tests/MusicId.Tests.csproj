@@ -13,6 +13,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\MusicId\MusicId.csproj" />
     <ProjectReference Include="..\..\src\MusicId.Core\MusicId.Core.csproj" />
   </ItemGroup>
 

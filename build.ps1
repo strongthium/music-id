@@ -6,8 +6,10 @@
     Runs the tests, then publishes single files, each running on the .NET 10 runtime installed on the computer
     (https://dotnet.microsoft.com/download/dotnet/10.0), or a later one if 10 isn't installed:
 
+        music-id.exe          the server, for x64 Windows (ASP.NET Core Runtime)
+        music-id              the server, for x64 Linux (ASP.NET Core Runtime)
         music-id-fetch.exe    the data downloader with a window, for x64 PCs (Desktop Runtime)
-        music-id-fetch        the data downloader on the command line, for x64 Linux
+        music-id-fetch        the data downloader on the command line, for x64 Linux (.NET Runtime)
 
     public\ is emptied and gets the new files, with VERSION and SHA256SUMS, all directly inside it. The version is read
     from VERSION; -Bump or -Version builds a new one, and VERSION is changed once the build succeeds. dotnet publishes
@@ -72,6 +74,8 @@ if (-not $SkipTests) {
 }
 
 $builds = @(
+    @{ Project = 'src\MusicId\MusicId.csproj'; Runtime = 'win-x64'; From = 'music-id.exe'; To = 'music-id.exe' },
+    @{ Project = 'src\MusicId\MusicId.csproj'; Runtime = 'linux-x64'; From = 'music-id'; To = 'music-id' },
     @{ Project = 'src\MusicId.Fetch\MusicId.Fetch.csproj'; Runtime = 'win-x64'; From = 'music-id-fetch.exe'; To = 'music-id-fetch.exe' },
     @{ Project = 'src\MusicId.Fetch.Cli\MusicId.Fetch.Cli.csproj'; Runtime = 'linux-x64'; From = 'music-id-fetch'; To = 'music-id-fetch' }
 )

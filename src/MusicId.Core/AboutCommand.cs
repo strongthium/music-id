@@ -1,9 +1,15 @@
-using Strongthium.MusicId;
+namespace Strongthium.MusicId;
 
-/// <summary><c>about</c> and <c>update</c>: Strongthium, this program, and whether there's a newer version of it.</summary>
-internal static class AboutCommand
+/// <summary><c>about</c> and <c>update</c> for the command-line programs: Strongthium, the program, the data's licenses,
+/// and whether there's a newer version of it.</summary>
+/// <param name="program">The program's name, which is also its file's name without <c>.exe</c>.</param>
+/// <param name="description">What it does, after its name and version.</param>
+/// <param name="data">What it says about the data and its licenses.</param>
+/// <param name="afterUpdate">What to do once it's updated, if anything: a server that's running goes on running the old
+/// version until it's restarted.</param>
+public sealed class AboutCommand(string program, string description, string data, string? afterUpdate = null)
 {
-    private const string Text = """
+    public const string Strongthium = """
         Strongthium Labs makes small, focused software that does one job well, for the people who keep
         machines running. Everyone else is centralizing and harvesting data. We make software that runs on
         your own machines instead: your data and your keys never pass through us, and everything it does is
@@ -26,45 +32,30 @@ internal static class AboutCommand
         Security  https://github.com/strongthium/.github/blob/main/SECURITY.md
         """;
 
-    /// <summary>Where the data comes from, and its licenses, which go with it rather than the program's.</summary>
-    public const string DataText = """
-        The data and its licenses. The files are kept exactly as published; their licenses go with them, not
-        music-id's MIT license, and using them within those licenses is up to you. music-id isn't made by
-        MetaBrainz or AcoustID.
-
-          MusicBrainz (https://musicbrainz.org), from the MetaBrainz Foundation:
-            core data (mbdump)                      CC0 1.0              https://creativecommons.org/publicdomain/zero/1.0/
-            tags and genres (mbdump-derived), the
-            Cover Art Archive index, other files    CC BY-NC-SA 3.0 US   https://creativecommons.org/licenses/by-nc-sa/3.0/us/
-          AcoustID (https://acoustid.org), by AcoustID's contributors:
-            fingerprints, AcoustIDs and the rest    CC BY-SA 3.0         https://creativecommons.org/licenses/by-sa/3.0/
-            the MusicBrainz mapping (track_mbid)    CC0 1.0              https://creativecommons.org/publicdomain/zero/1.0/
-        """;
-
-    private static Updater NewUpdater()
+    private Updater NewUpdater()
     {
         var system = OperatingSystem.IsWindows() ? "win" : "linux";
-        return new Updater(Updater.NewClient("music-id-fetch"), "strongthium/music-id",
+        return new Updater(Updater.NewClient(program), "strongthium/music-id",
             version => $"music-id-{version}-{system}-x64-needs-dotnet.zip",
-            OperatingSystem.IsWindows() ? "music-id-fetch.exe" : "music-id-fetch");
+            OperatingSystem.IsWindows() ? $"{program}.exe" : program);
     }
 
-    public static async Task<int> AboutAsync(bool yes)
+    public async Task<int> AboutAsync(bool yes)
     {
-        Console.WriteLine($"music-id-fetch {Updater.RunningVersion.ToString(4)}: downloads the MusicBrainz and AcoustID data sets for music-id");
+        Console.WriteLine($"{program} {Updater.RunningVersion.ToString(4)}: {description}");
         Console.WriteLine("Free and open source, under the MIT license: https://github.com/strongthium/music-id");
         Console.WriteLine();
-        Console.WriteLine(DataText);
+        Console.WriteLine(data);
         Console.WriteLine();
-        Console.WriteLine(Text);
+        Console.WriteLine(Strongthium);
         Console.WriteLine();
         return await CheckAsync(install: false, yes);
     }
 
-    public static Task<int> UpdateAsync(bool yes) => CheckAsync(install: true, yes);
+    public Task<int> UpdateAsync(bool yes) => CheckAsync(install: true, yes);
 
     /// <summary>Says whether there's a newer version; offers to install it when someone is there to answer.</summary>
-    private static async Task<int> CheckAsync(bool install, bool yes)
+    private async Task<int> CheckAsync(bool install, bool yes)
     {
         var updater = NewUpdater();
         var running = Environment.ProcessPath ?? "";
@@ -92,6 +83,7 @@ internal static class AboutCommand
             }
             await updater.InstallAsync(release, running);
             Console.WriteLine($"Updated to {latest}.");
+            if (afterUpdate is not null) Console.WriteLine(afterUpdate);
             return 0;
         }
         catch (Exception exception) when (Updater.IsExpected(exception))

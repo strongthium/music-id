@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/MusicId/MusicId.csproj" />
     <Project Path="src/MusicId.Core/MusicId.Core.csproj" />
     <Project Path="src/MusicId.Fetch.Cli/MusicId.Fetch.Cli.csproj" />
     <Project Path="src/MusicId.Fetch/MusicId.Fetch.csproj" />

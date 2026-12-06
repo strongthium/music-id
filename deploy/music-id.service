@@ -1,0 +1,54 @@
+# Runs music-id under systemd, as an account of its own that can touch nothing but its data and its program.
+# sudo music-id service install does all of this. By hand:
+#
+#   sudo useradd --system --user-group --home-dir /var/lib/music-id --shell /usr/sbin/nologin music-id
+#   sudo install -d -o music-id -g music-id -m 755 /opt/music-id
+#   sudo install -o music-id -g music-id -m 755 music-id /opt/music-id/music-id
+#   sudo ln -s /opt/music-id/music-id /usr/local/bin/music-id
+#   sudo cp music-id.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now music-id
+#
+# The data and its settings (music-id.json) are in /var/lib/music-id. The program's folder belongs to the service's
+# account so that music-id can update itself (only with --auto-update, or when told to by music-id update).
+[Unit]
+Description=Strongthium music-id, a song identification server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/opt/music-id/music-id serve --data /var/lib/music-id
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+User=music-id
+Group=music-id
+StateDirectory=music-id
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/music-id
+UMask=0077
+ReadWritePaths=/opt/music-id
+
+# A server that answers from its own files needs little of the system, and gets no more than that.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+# .NET's JIT needs memory that's written and then run, so MemoryDenyWriteExecute can't be on.
+
+[Install]
+WantedBy=multi-user.target

@@ -53,6 +53,8 @@ jobs:
       - name: Publish
         shell: bash
         run: |
+          dotnet publish src/MusicId -c Release -r win-x64 -o out/music-id-win-x64-needs-dotnet
+          dotnet publish src/MusicId -c Release -r linux-x64 -o out/music-id-linux-x64-needs-dotnet
           dotnet publish src/MusicId.Fetch -c Release -r win-x64 -o out/music-id-win-x64-needs-dotnet
           dotnet publish src/MusicId.Fetch.Cli -c Release -r linux-x64 -o out/music-id-linux-x64-needs-dotnet
           for dir in out/*/; do cp README.md LICENSE "$dir"; done
@@ -62,10 +64,10 @@ jobs:
           path: out
           if-no-files-found: error
 
-  # Fedora 45 comes with OpenSSL 4, which .NET can't use. With Microsoft's .NET, which brings no OpenSSL of its own, the
-  # command line says to install OpenSSL 3, and then runs.
+  # Fedora 45 comes with OpenSSL 4, which .NET can't use. With Microsoft's .NET, which brings no OpenSSL of its own, both
+  # programs say to install OpenSSL 3, and then run.
   fedora:
-    name: Command line on fedora:latest
+    name: Linux programs on fedora:latest
     needs: build
     runs-on: ubuntu-latest
     container: fedora:latest
@@ -79,19 +81,34 @@ jobs:
           dnf -y install libstdc++ libicu
           curl -sSL https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
           bash dotnet-install.sh --channel 10.0 --runtime dotnet --install-dir /opt/dotnet
+          bash dotnet-install.sh --channel 10.0 --runtime aspnetcore --install-dir /opt/dotnet
           export DOTNET_ROOT=/opt/dotnet
-          app=artifacts/music-id-linux-x64-needs-dotnet/music-id-fetch
-          chmod +x "$app"
-          if [ -e /usr/lib64/libssl.so.3 ]; then
-            echo "OpenSSL 3 is here already: nothing to check"
-          else
-            set +e; "$app" --help 2> missing.txt; code=$?; set -e
-            cat missing.txt
-            [ "$code" = 1 ] || { echo "FAIL: exited $code, expected 1"; exit 1; }
-            grep -q 'dnf install openssl3-libs' missing.txt || { echo "FAIL: it didn't say what to install"; exit 1; }
-            dnf -y install openssl3-libs
-          fi
-          "$app" --help
+          for name in music-id-fetch music-id; do
+            app=artifacts/music-id-linux-x64-needs-dotnet/$name
+            chmod +x "$app"
+            if [ -e /usr/lib64/libssl.so.3 ]; then
+              echo "OpenSSL 3 is here already: nothing to check"
+            else
+              set +e; "$app" --help 2> missing.txt; code=$?; set -e
+              cat missing.txt
+              [ "$code" = 1 ] || { echo "FAIL: $name exited $code, expected 1"; exit 1; }
+              grep -q 'dnf install openssl3-libs' missing.txt || { echo "FAIL: $name didn't say what to install"; exit 1; }
+            fi
+          done
+          [ -e /usr/lib64/libssl.so.3 ] || dnf -y install openssl3-libs
+          artifacts/music-id-linux-x64-needs-dotnet/music-id-fetch --help
+          artifacts/music-id-linux-x64-needs-dotnet/music-id --help
+      - name: The server answers its status
+        run: |
+          export DOTNET_ROOT=/opt/dotnet
+          app=artifacts/music-id-linux-x64-needs-dotnet/music-id
+          "$app" serve --data /tmp/music-id-data --listen 127.0.0.1:7845 &
+          server=$!
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:7845/v1/status > status.json && break; sleep 1; done
+          cat status.json
+          grep -q '"ready":false' status.json || { echo "FAIL: no status"; exit 1; }
+          "$app" status --data /tmp/music-id-data
+          kill "$server"
 
   release:
     name: Release
@@ -119,7 +136,7 @@ jobs:
         run: |
           mkdir dist
           cd artifacts
-          chmod +x music-id-linux-x64-needs-dotnet/music-id-fetch
+          chmod +x music-id-linux-x64-needs-dotnet/music-id music-id-linux-x64-needs-dotnet/music-id-fetch
           ls -R
           for dir in music-id-*/; do
             dir=${dir%/}
@@ -139,4 +156,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "music-id $VERSION" \
-            --notes "Built from $GITHUB_SHA on the deploy branch. music-id-win-x64 holds music-id-fetch.exe, the data downloader with a window, for Windows 10 and 11 on x64 PCs; it needs the .NET 10 Desktop Runtime or a later one. music-id-linux-x64 holds music-id-fetch for x64 Linux; it needs the .NET 10 Runtime or a later one (https://dotnet.microsoft.com/download/dotnet/10.0). The SHA-256 checksums are in SHA256SUMS."
+            --notes "Built from $GITHUB_SHA on the deploy branch. music-id-win-x64 is for Windows 10 and 11 on x64 PCs: music-id.exe, the server, needs the ASP.NET Core Runtime 10 or a later one, and music-id-fetch.exe, the data downloader with a window, needs the .NET 10 Desktop Runtime or a later one. music-id-linux-x64 is for x64 Linux: music-id, the server, needs the ASP.NET Core Runtime 10 or a later one, and music-id-fetch, the data downloader, the .NET 10 Runtime or a later one (https://dotnet.microsoft.com/download/dotnet/10.0). The SHA-256 checksums are in SHA256SUMS."

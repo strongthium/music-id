@@ -1,0 +1,186 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging.Console;
+
+namespace Strongthium.MusicId;
+
+/// <summary>Where the server's log goes: the console, systemd's journal (through the console), the Windows event log
+/// when it's a service, or nowhere (the tests).</summary>
+internal enum LogTo { Console, Systemd, EventLog, None }
+
+/// <summary>
+/// The HTTP API, on Kestrel. It's put together with nothing it doesn't use: no configuration files, no routing tables,
+/// no web pages. Every answer is JSON, errors included (<c>{"error": "short reason"}</c>).
+/// </summary>
+internal static class ApiServer
+{
+    /// <summary>A request is a fingerprint or a few words: 64 KB is far more than either needs.</summary>
+    public const int MaxRequestBytes = 64 * 1024;
+
+    public const string KeyHeader = "X-Api-Key";
+
+    public static WebApplication Build(Settings settings, ServerState state, LogTo log)
+    {
+        var endpoint = settings.Endpoint;
+        var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { Args = [], ContentRootPath = AppContext.BaseDirectory });
+        builder.WebHost.UseKestrelCore();
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.AddServerHeader = false;
+            kestrel.Limits.MaxRequestBodySize = MaxRequestBytes;
+            kestrel.Limits.MaxRequestHeadersTotalSize = 16 * 1024;
+            kestrel.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(20);
+            if (endpoint.Address is null) kestrel.ListenLocalhost(endpoint.Port);
+            else kestrel.Listen(endpoint.Address, endpoint.Port);
+        });
+        builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(10));
+
+        builder.Logging.ClearProviders();
+        builder.Logging.SetMinimumLevel(LogLevel.Information);
+        builder.Logging.AddFilter("Microsoft", LogLevel.Warning);
+        switch (log)
+        {
+            case LogTo.Console or LogTo.Systemd:
+                builder.Logging.AddConsole(options => options.FormatterName = ShortLog.FormatterName);
+                builder.Logging.AddConsoleFormatter<ShortLog, ShortLogOptions>(options => options.Systemd = log == LogTo.Systemd);
+                break;
+            case LogTo.EventLog:
+                if (OperatingSystem.IsWindows())
+                {
+                    var eventLog = new Microsoft.Extensions.Logging.EventLog.EventLogSettings { SourceName = Installer.ServiceName, LogName = "Application" };
+                    builder.Logging.AddEventLog(eventLog);
+                }
+                break;
+        }
+
+        var app = builder.Build();
+        var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("music-id");
+        var keyHash = settings.Key is { } key ? SHA256.HashData(Encoding.UTF8.GetBytes(key)) : null;
+        app.Run(context => HandleAsync(context, state, keyHash, logger));
+        return app;
+    }
+
+    private static async Task HandleAsync(HttpContext context, ServerState state, byte[]? keyHash, ILogger logger)
+    {
+        var request = context.Request;
+        try
+        {
+            if (keyHash is not null && !KeyMatches(request.Headers[KeyHeader].ToString(), keyHash))
+            {
+                await WriteAsync(context, StatusCodes.Status401Unauthorized, new Api.Failure($"an API key is needed, in the {KeyHeader} header"));
+                return;
+            }
+
+            var path = request.Path.Value ?? "";
+            if (path.Length > 1) path = path.TrimEnd('/');
+            switch (path)
+            {
+                case "/v1/status":
+                    if (!Allowed(context, "GET")) await NotAllowedAsync(context, "GET");
+                    else await WriteAsync(context, StatusCodes.Status200OK, Api.StatusOf(state));
+                    return;
+                case "/v1/lookup" or "/v1/search":
+                    if (!Allowed(context, "POST")) await NotAllowedAsync(context, "POST");
+                    else await AnswerAsync(context, state);
+                    return;
+            }
+            foreach (var prefix in (string[])["/v1/recording/", "/v1/release/"])
+            {
+                if (!path.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                if (!Allowed(context, "GET")) await NotAllowedAsync(context, "GET");
+                else if (!Guid.TryParseExact(path[prefix.Length..], "D", out _))
+                    await WriteAsync(context, StatusCodes.Status400BadRequest, new Api.Failure("that isn't an MBID: it's a UUID like 5b11f4ce-a62d-471e-81fc-a69a8278c7da"));
+                else await AnswerAsync(context, state);
+                return;
+            }
+            await WriteAsync(context, StatusCodes.Status404NotFound, new Api.Failure("not found: the API is under /v1/"));
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !context.RequestAborted.IsCancellationRequested)
+        {
+            logger.LogError(exception, "{Method} {Path} failed: {Message}", request.Method, request.Path.Value, exception.Message);
+            if (!context.Response.HasStarted) await WriteAsync(context, StatusCodes.Status500InternalServerError, new Api.Failure("something went wrong in music-id; its log says what"));
+        }
+    }
+
+    /// <summary>An answer from the data, once there is some. Until the first build has finished, it's 503 with the
+    /// build's progress.</summary>
+    private static Task AnswerAsync(HttpContext context, ServerState state)
+    {
+        var data = state.Data;
+        if (!data.Ready)
+        {
+            context.Response.Headers.RetryAfter = "300";
+            var reason = data.Build?.Message is { Length: > 0 } message ? char.ToLowerInvariant(message[0]) + message[1..].TrimEnd('.') : "the data hasn't been built yet";
+            return WriteAsync(context, StatusCodes.Status503ServiceUnavailable, new Api.Failure($"not ready: {reason}", Api.BuildOf(data)));
+        }
+        return WriteAsync(context, StatusCodes.Status501NotImplemented, new Api.Failure("this version of music-id can't answer that yet"));
+    }
+
+    private static bool Allowed(HttpContext context, string method) =>
+        context.Request.Method == method || (method == "GET" && HttpMethods.IsHead(context.Request.Method));
+
+    private static Task NotAllowedAsync(HttpContext context, string method)
+    {
+        context.Response.Headers.Allow = method == "GET" ? "GET, HEAD" : method;
+        return WriteAsync(context, StatusCodes.Status405MethodNotAllowed, new Api.Failure($"use {method} here"));
+    }
+
+    /// <summary>Compares hashes of the keys, so the time it takes says nothing about the key.</summary>
+    private static bool KeyMatches(string given, byte[] keyHash) =>
+        given.Length > 0 && CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(given)), keyHash);
+
+    private static async Task WriteAsync<T>(HttpContext context, int status, T value)
+    {
+        context.Response.StatusCode = status;
+        context.Response.ContentType = "application/json; charset=utf-8";
+        context.Response.Headers.CacheControl = "no-store";
+        if (HttpMethods.IsHead(context.Request.Method)) return;
+        await JsonSerializer.SerializeAsync(context.Response.Body, value, Api.Json, context.RequestAborted);
+    }
+}
+
+internal sealed class ShortLogOptions : ConsoleFormatterOptions
+{
+    /// <summary>Under systemd the journal adds the time, and reads the level from a <c>&lt;n&gt;</c> at the start.</summary>
+    public bool Systemd { get; set; }
+}
+
+/// <summary>A log line a person can read: the time and what happened, and the level only when it's a warning or worse.</summary>
+internal sealed class ShortLog : ConsoleFormatter
+{
+    public const string FormatterName = "short";
+    private ShortLogOptions options;
+
+    public ShortLog(Microsoft.Extensions.Options.IOptionsMonitor<ShortLogOptions> monitor) : base(FormatterName)
+    {
+        options = monitor.CurrentValue;
+        monitor.OnChange((changed, _) => options = changed);
+    }
+
+    public override void Write<TState>(in LogEntry<TState> entry, IExternalScopeProvider? scopes, TextWriter writer)
+    {
+        var message = entry.Formatter(entry.State, entry.Exception);
+        if (entry.Exception is { } exception && !message.Contains(exception.Message, StringComparison.Ordinal)) message += $": {exception.Message}";
+        var level = entry.LogLevel switch
+        {
+            LogLevel.Warning => "warning: ",
+            LogLevel.Error => "error: ",
+            LogLevel.Critical => "critical: ",
+            _ => "",
+        };
+        if (options.Systemd)
+        {
+            var priority = entry.LogLevel switch { LogLevel.Critical => 2, LogLevel.Error => 3, LogLevel.Warning => 4, LogLevel.Debug or LogLevel.Trace => 7, _ => 6 };
+            writer.WriteLine($"<{priority}>{level}{message}");
+        }
+        else writer.WriteLine($"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {level}{message}");
+    }
+}

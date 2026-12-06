@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- music-id: the song identification server, an HTTP API, for Linux and Windows. Published as one file that runs on the
+       ASP.NET Core Runtime 10 (or a later one) installed on the computer: its web server, Kestrel, comes with that
+       runtime, so the program brings no packages of its own. build.ps1 and .github/workflows/release.yml make it. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>music-id</AssemblyName>
+    <RootNamespace>Strongthium.MusicId</RootNamespace>
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <!-- The runtime isn't inside it: the ASP.NET Core Runtime 10 (or a later one) on the computer runs it. -->
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
+  <!-- A release is the one program: no debug symbols beside it. -->
+  <Target Name="LeaveOut" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb'" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MusicId.Core\MusicId.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MusicId.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- What service install writes to /etc/systemd/system, so that the unit for installing by hand and the installed
+         one are the same. -->
+    <EmbeddedResource Include="..\..\deploy\music-id.service" LogicalName="music-id.service" />
+  </ItemGroup>
+</Project>

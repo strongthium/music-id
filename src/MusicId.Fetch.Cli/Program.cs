@@ -25,21 +25,20 @@ const string Usage = """
     The data has licenses of its own, which go with it: music-id-fetch about lists them.
     """;
 
-// Without an OpenSSL it can use, .NET doesn't throw at the first TLS connection: it stops the whole program, so this is
-// asked before anything else.
-if (OperatingSystem.IsLinux() && !(Environment.GetEnvironmentVariable("CLR_OPENSSL_VERSION_OVERRIDE") is { Length: > 0 }
-    || new[] { "libssl.so.3", "libssl.so.1.1" }.Any(name => NativeLibrary.TryLoad(name, out _))))
+if (Platform.OpenSslProblem() is { } noOpenSsl)
 {
-    Console.Error.WriteLine("""
-        This needs OpenSSL 3 (libssl.so.3), which .NET uses for HTTPS, and it isn't installed.
-        Fedora 45 and later come with OpenSSL 4, which .NET can't use yet. Install OpenSSL 3 beside it:
-          sudo dnf install openssl3-libs
-        Fedora's own .NET (sudo dnf install dotnet-runtime-10.0) brings it with it.
-        """);
+    Console.Error.WriteLine(noOpenSsl);
     return 1;
 }
 
 Updater.Tidy();
+var about = new AboutCommand("music-id-fetch", "downloads the MusicBrainz and AcoustID data sets for music-id", $"""
+    The data and its licenses. The files are kept exactly as published; their licenses go with them, not
+    music-id's MIT license, and using them within those licenses is up to you. music-id isn't made by
+    MetaBrainz or AcoustID.
+
+    {DataSources.Listing}
+    """);
 
 var options = new FetchOptions();
 string? command = null;
@@ -72,8 +71,8 @@ for (var i = 0; i < args.Length; i++)
     }
 }
 
-if (command == "about") return await AboutCommand.AboutAsync(yes);
-if (command == "update") return await AboutCommand.UpdateAsync(yes);
+if (command == "about") return await about.AboutAsync(yes);
+if (command == "update") return await about.UpdateAsync(yes);
 if (options.Problem() is { } problem)
 {
     Console.Error.WriteLine(problem);
