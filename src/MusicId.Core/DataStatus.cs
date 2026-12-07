@@ -47,6 +47,9 @@ public sealed class ServerState
     /// (TryAcquire), so that a build replaced meanwhile stays open until the request has finished.</summary>
     public MusicBrainz.MusicBrainzStore? MusicBrainz { get => musicBrainz; set => musicBrainz = value; }
 
+    /// <summary>Asks for a refresh now (<c>POST /v1/refresh</c>), once the server is keeping its data.</summary>
+    public Action? RefreshNow { get; set; }
+
     /// <summary>The AcoustID index being searched, once there is one, taken by a request in the same way.</summary>
     public AcoustId.AcoustIdStore? AcoustId { get => acoustId; set => acoustId = value; }
 }

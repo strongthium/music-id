@@ -1,27 +1,64 @@
 using Microsoft.Extensions.Logging;
 using Strongthium.MusicId.AcoustId;
+using Strongthium.MusicId.Fetch;
 using Strongthium.MusicId.MusicBrainz;
 
 namespace Strongthium.MusicId;
 
 /// <summary>
-/// Keeps the server's data: opens the MusicBrainz build and the AcoustID index in use when it starts, builds a newer
-/// export as soon as one is in the downloads folder (music-id-fetch's folder, or the data folder's own), and replays
-/// AcoustID's days as they're downloaded. Each is built beside the one in use and switched to once it's finished. The
-/// status says how the build is going.
+/// Keeps the server's data: opens the MusicBrainz build and the AcoustID index in use when it starts, then refreshes
+/// them, every <see cref="LookEvery"/> and when asked (<see cref="RequestRefresh"/>):
+/// <list type="number">
+/// <item>MusicBrainz: on the refresh days (<see cref="RefreshSchedule"/>), a newer export is downloaded into the
+/// downloads folder, when that's the data folder's own. A folder given with --downloads is music-id-fetch's to keep up to
+/// date: it's only read.</item>
+/// <item>A newer export in the downloads folder is built.</item>
+/// <item>The AcoustID data is brought up to date from its source (<see cref="IAcoustIdSource"/>).</item>
+/// </list>
+/// Each is built beside the one in use and switched to once it's finished; a failure leaves the data in use as it was,
+/// and says why in the status's last refresh.
 /// </summary>
-internal sealed class DataManager(Settings settings, ServerState state, ILogger logger) : IDisposable
+internal sealed class DataManager(Settings settings, ServerState state, ILogger logger, IAcoustIdSource? acoustIdSource = null,
+    Endpoints? endpoints = null, TimeProvider? clock = null, Func<HttpClient>? client = null) : IDisposable
 {
-    /// <summary>How often the downloads folder is looked at for a newer export.</summary>
+    /// <summary>How often the data is looked at for something newer.</summary>
     public static readonly TimeSpan LookEvery = TimeSpan.FromMinutes(30);
 
+    private readonly IAcoustIdSource acoustIdFrom = acoustIdSource ?? new ReplayedDownloads(settings);
+    private readonly Endpoints sources = endpoints ?? Endpoints.Public;
+    private readonly TimeProvider time = clock ?? TimeProvider.System;
+    private readonly SemaphoreSlim wake = new(0, 1);
+    private volatile bool asked;
+    private DateTimeOffset? nothingNewAt;
     private RefreshOutcome? lastRefresh;
     private volatile Tuple<string, double>? acoustIdBuildBox;
+    private volatile Tuple<string, double?>? downloadingBox;
 
     private (string Message, double Percent)? acoustIdBuild
     {
         get => acoustIdBuildBox is { } box ? (box.Item1, box.Item2) : null;
         set => acoustIdBuildBox = value is { } v ? Tuple.Create(v.Message, v.Percent) : null;
+    }
+
+    /// <summary>How long the downloader waits before trying a file again; tests make it short.</summary>
+    internal Func<int, TimeSpan>? FetchWait { get; init; }
+
+    /// <summary>Whether this copy downloads MusicBrainz exports itself: only into the data folder's own downloads.</summary>
+    public bool Downloads => settings.Downloads is null;
+
+    /// <summary>Asks for a refresh now, whatever the day: MusicBrainz is asked for its latest export, and whatever is
+    /// newer is built.</summary>
+    public void RequestRefresh()
+    {
+        asked = true;
+        try
+        {
+            wake.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+            // Already asked.
+        }
     }
 
     /// <summary>Opens the build in use, if there is one, and tidies away builds that aren't.</summary>
@@ -63,15 +100,18 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
         Report(building: null);
     }
 
-    /// <summary>Looks for a newer export now, and every <see cref="LookEvery"/>, until stopped.</summary>
+    /// <summary>Refreshes now, then every <see cref="LookEvery"/> or when asked, until stopped.</summary>
     public async Task RunAsync(CancellationToken stop)
     {
+        state.RefreshNow = RequestRefresh;
         while (!stop.IsCancellationRequested)
         {
-            await Task.Run(() => BuildIfNewer(stop), CancellationToken.None);
+            var force = asked;
+            asked = false;
+            await RefreshAsync(force, stop);
             try
             {
-                await Task.Delay(LookEvery, stop);
+                await wake.WaitAsync(LookEvery, stop);
             }
             catch (OperationCanceledException)
             {
@@ -80,14 +120,88 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
         }
     }
 
-    /// <summary>Builds the newest downloaded export, if it's newer than the build in use, and replays the AcoustID
-    /// days downloaded since the last replay. Returns whether there was anything to build and it was built.</summary>
+    /// <summary>One refresh: downloads a newer MusicBrainz export when it's due (or <paramref name="force"/>d), then
+    /// builds whatever is newer. Returns whether anything new was built.</summary>
+    public async Task<bool> RefreshAsync(bool force, CancellationToken stop)
+    {
+        if (Downloads) await DownloadMusicBrainzAsync(force, stop);
+        if (stop.IsCancellationRequested) return false;
+        return await Task.Run(() => BuildIfNewer(stop), CancellationToken.None);
+    }
+
+    /// <summary>Asks MusicBrainz for its latest export when one is due, and downloads it when it's newer than any here.
+    /// Returns whether one was downloaded.</summary>
+    public async Task<bool> DownloadMusicBrainzAsync(bool force, CancellationToken stop)
+    {
+        var here = new[] { state.MusicBrainz?.Manifest.Export, MusicBrainzFolder.Newest(settings.DownloadsFolder)?.Name }
+            .Where(name => name is not null).Max(StringComparer.Ordinal);
+        var now = time.GetUtcNow();
+        if (!force && !RefreshSchedule.MusicBrainzDue(now, settings.RefreshDays, here, nothingNewAt)) return false;
+
+        using var http = client?.Invoke() ?? FetchClient.Create(connections: 2, program: "music-id");
+        var reader = new CatalogReader(http, sources, time);
+        string? export = null;
+        try
+        {
+            export = await reader.LatestExportAsync(stop);
+            if (here is not null && string.CompareOrdinal(export, here) <= 0)
+            {
+                nothingNewAt = now;
+                if (force) logger.LogInformation("MusicBrainz's latest export is {Export}, which is here already.", export);
+                return false;
+            }
+
+            logger.LogInformation("Downloading MusicBrainz export {Export} into {Downloads}...", export, settings.DownloadsFolder);
+            var options = new FetchOptions { DataFolder = Path.GetFullPath(settings.DownloadsFolder), AcoustId = [], Connections = 2 };
+            var catalog = await reader.ReadAsync(options, null, stop);
+            var fetcher = FetchWait is { } wait ? new Fetcher(http, options, catalog) { WaitBeforeTry = wait } : new Fetcher(http, options, catalog);
+            downloadingBox = Tuple.Create(export, (double?)0);
+            Report(building: null);
+            using var watching = new Timer(_ =>
+            {
+                var status = fetcher.Status();
+                downloadingBox = Tuple.Create(export, status.TotalBytes > 0 ? (double?)Math.Floor(1000.0 * (status.VerifiedBytes + status.InProgressBytes) / status.TotalBytes) / 10 : null);
+                Report(building: null);
+            }, null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
+            var result = await fetcher.RunAsync(stop);
+            if (result.Failed.Count > 0)
+            {
+                var (file, reason) = result.Failed[0];
+                throw new FetchException($"{result.Failed.Count} of its files couldn't be downloaded, such as {file.Name}: {reason}");
+            }
+            nothingNewAt = null;
+            logger.LogInformation("Downloaded MusicBrainz export {Export}.", export);
+            return true;
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            logger.LogInformation("Stopped downloading; it continues where it stopped next time.");
+            return false;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or FetchException or IOException or UnauthorizedAccessException or InvalidDataException or TaskCanceledException)
+        {
+            nothingNewAt = now;
+            var what = export is null ? "Asking MusicBrainz for its latest export" : $"Downloading MusicBrainz export {export}";
+            lastRefresh = new RefreshOutcome(time.GetUtcNow(), false, $"{what} failed: {exception.Message}");
+            logger.LogError("{What} failed, and the data in use is as it was; it's tried again in {Hours} hours: {Message}",
+                what, RefreshSchedule.QuietAfterNothingNew.TotalHours, exception.Message);
+            return false;
+        }
+        finally
+        {
+            downloadingBox = null;
+            Report(building: null);
+        }
+    }
+
+    /// <summary>Builds the newest downloaded export, if it's newer than the build in use, and brings the AcoustID data
+    /// up to date. Returns whether there was anything to build and it was built.</summary>
     public bool BuildIfNewer(CancellationToken stop)
     {
         var musicBrainz = BuildMusicBrainz(stop);
         if (stop.IsCancellationRequested) return musicBrainz;
-        var acoustId = BuildAcoustId(stop);
-        return musicBrainz || acoustId;
+        var acoustIdBuilt = BuildAcoustId(stop);
+        return musicBrainz || acoustIdBuilt;
     }
 
     private bool BuildMusicBrainz(CancellationToken stop)
@@ -143,9 +257,9 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
 
     private bool BuildAcoustId(CancellationToken stop)
     {
-        if (!AcoustIdFolder.HasWork(settings.DataFolder, settings.DownloadsFolder))
+        if (!acoustIdFrom.HasWork())
         {
-            if (state.AcoustId is null) logger.LogInformation("There are no AcoustID days in {Downloads} yet to replay.", settings.DownloadsFolder);
+            if (state.AcoustId is null) logger.LogInformation("There's nothing yet to build the AcoustID data from: {Where}.", acoustIdFrom.Where);
             return false;
         }
 
@@ -156,7 +270,7 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
         Report(building: null);
         try
         {
-            var folder = AcoustIdFolder.Build(settings.DataFolder, settings.DownloadsFolder, (fraction, message) =>
+            var folder = acoustIdFrom.Update((fraction, message) =>
             {
                 var rounded = Math.Floor(fraction * 1000) / 10;
                 if (rounded <= percent) return;
@@ -226,21 +340,24 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
         var acoustId = state.AcoustId;
         var mb = store is null ? null : new MusicBrainzData(store.Manifest.Export, store.RecordingCount, store.ReleaseCount);
         var replaying = acoustIdBuild;
+        var downloading = downloadingBox;
         BuildProgress? progress = building is { } b
             ? new BuildProgress("musicbrainz", $"Building the MusicBrainz data from export {b.Export}.", b.Percent)
+            : downloading is { } d
+                ? new BuildProgress("downloading", $"Downloading MusicBrainz export {d.Item1}.", d.Item2)
             : replaying is { } r
                 ? new BuildProgress("acoustid", r.Message, r.Percent)
                 : store is null
                     ? new BuildProgress("waiting", $"The data hasn't been built yet: there's no MusicBrainz export in {settings.DownloadsFolder} to build from.")
                     : acoustId is null
-                        ? new BuildProgress("waiting", $"The MusicBrainz data is built, so recordings and releases can be looked up by MBID. Fingerprint lookups need the AcoustID data: there are no AcoustID days in {settings.DownloadsFolder} yet to replay.")
+                        ? new BuildProgress("waiting", $"The MusicBrainz data is built, so recordings and releases can be looked up by MBID. Fingerprint lookups need the AcoustID data: there's nothing yet to build it from: {acoustIdFrom.Where}.")
                         : null;
         state.Data = new DataStatus(
             Ready: store is not null && acoustId is not null,
             MusicBrainz: mb,
             AcoustId: acoustId is null ? null : new AcoustIdData(acoustId.Manifest.Through, acoustId.Manifest.Docs),
             Built: store?.Manifest.Built,
-            Refreshing: (building is not null || replaying is not null) && store is not null && acoustId is not null,
+            Refreshing: (building is not null || replaying is not null || downloading is not null) && store is not null && acoustId is not null,
             LastRefresh: lastRefresh,
             Build: progress);
     }

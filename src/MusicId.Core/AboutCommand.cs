@@ -32,7 +32,8 @@ public sealed class AboutCommand(string program, string description, string data
         Security  https://github.com/strongthium/.github/blob/main/SECURITY.md
         """;
 
-    private Updater NewUpdater()
+    /// <summary>The updater for this program's releases.</summary>
+    public Updater NewUpdater()
     {
         var system = OperatingSystem.IsWindows() ? "win" : "linux";
         return new Updater(Updater.NewClient(program), "strongthium/music-id",

@@ -16,7 +16,8 @@ const string Usage = """
       serve              answers on 127.0.0.1:7845 until it's stopped (Ctrl+C, or its service). The default.
       status             the running copy's status: its version, its data, and whether it's ready
       settings           the settings in use; with settings given, saves them in music-id.json
-      refresh            builds the data from the downloads folder, if there's newer data there, then stops
+      refresh            refreshes the data now: asks the copy that's running, or downloads and builds what's
+                         newer, then stops
       service install    sets music-id up as a service that starts with the machine, with the settings given
                          saved in its music-id.json: systemd on Linux (as root), a Windows service (as an
                          administrator)
@@ -98,7 +99,7 @@ switch (command)
     case "service": return Installer.Uninstall(switches, yes);
     case "status": return await StatusCommand.RunAsync(StatusSettings());
     case "settings": return SettingsCommand();
-    case "refresh": return Refresh();
+    case "refresh": return await RefreshAsync();
 }
 
 // serve
@@ -157,6 +158,19 @@ async Task<int> ServeAsync(Settings settings, CancellationToken stop, LogTo log)
 
     using var either = CancellationTokenSource.CreateLinkedTokenSource(stop, app.Lifetime.ApplicationStopping);
     var keeping = data.RunAsync(either.Token);
+
+    // A newer version: reported, and with --auto-update installed; under a service manager the server then stops to be
+    // started again on it.
+    var updater = about.NewUpdater();
+    var restartForUpdate = false;
+    var checking = new UpdateChecker(settings, state, logger, updater.LatestAsync,
+            (release, cancel) => updater.InstallAsync(release, Environment.ProcessPath ?? throw new InvalidOperationException("music-id can't tell where its program file is."), cancel: cancel),
+            underServiceManager: log is LogTo.EventLog or LogTo.Systemd)
+        .RunAsync(() =>
+        {
+            restartForUpdate = true;
+            app.Lifetime.StopApplication();
+        }, either.Token);
     try
     {
         await Task.Delay(Timeout.Infinite, either.Token);
@@ -168,7 +182,8 @@ async Task<int> ServeAsync(Settings settings, CancellationToken stop, LogTo log)
     logger.LogInformation("Stopping.");
     await app.StopAsync(CancellationToken.None);
     await keeping;
-    return 0;
+    await checking;
+    return restartForUpdate ? UpdateChecker.RestartCode : 0;
 }
 
 // The settings for serve and refresh: the data folder's file, with the switches on top, written on the first start.
@@ -237,16 +252,14 @@ int SettingsCommand()
     return 0;
 }
 
-// refresh: builds from what's downloaded, if it's newer than what's built, then stops.
-int Refresh()
+// refresh: asks the copy that's running to refresh now; with none running, refreshes here (downloading a newer MusicBrainz
+// export into the data folder's own downloads, and building whatever is newer), then stops.
+async Task<int> RefreshAsync()
 {
     if (LoadSettings(out var settings) is var code and not 0) return code;
     using var folderLock = FolderLock.TryTake(settings.DataFolder);
-    if (folderLock is null)
-    {
-        Console.Error.WriteLine($"A music-id is running with {settings.DataFolder}: it builds newer data by itself, as soon as it's downloaded.");
-        return 1;
-    }
+    if (folderLock is null) return await StatusCommand.AskToRefreshAsync(settings);
+
     using var stopping = new CancellationTokenSource();
     Console.CancelKeyPress += (_, press) =>
     {
@@ -258,12 +271,12 @@ int Refresh()
     var state = new ServerState();
     using var data = new DataManager(settings, state, logger);
     data.Load();
-    if (data.BuildIfNewer(stopping.Token)) return 0;
+    if (await data.RefreshAsync(force: true, stopping.Token)) return 0;
     if (stopping.IsCancellationRequested) return 130;
     if (state.Data.LastRefresh is { Ok: false }) return 1;
     Console.WriteLine(state.MusicBrainz is null && state.AcoustId is null
         ? $"There's nothing to build from in {settings.DownloadsFolder} yet."
-        : $"The data is up to date with {settings.DownloadsFolder}: MusicBrainz export {state.MusicBrainz?.Manifest.Export ?? "(none)"}, AcoustID through {(state.AcoustId is { } a ? a.Manifest.Through.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "(none)")}.");
+        : $"The data is up to date: MusicBrainz export {state.MusicBrainz?.Manifest.Export ?? "(none)"}, AcoustID through {(state.AcoustId is { } a ? a.Manifest.Through.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "(none)")}.");
     return 0;
 }
 

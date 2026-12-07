@@ -23,7 +23,7 @@ only, unless it's told otherwise.
 music-id [serve]               answers until it's stopped (Ctrl+C, or its service). The default.
 music-id status                the running copy's status, in words
 music-id settings              the settings in use; given settings, it saves them
-music-id refresh               builds the data from what's downloaded, if it's newer, then stops
+music-id refresh               refreshes the data now: asks the copy that's running, or does it and stops
 music-id service install       a service that starts with the machine (systemd on Linux, a Windows service)
 music-id service uninstall     takes it away again, and asks before deleting the data
 music-id about | update        who makes it, the data's licenses, and its newer version, if there is one
@@ -158,6 +158,26 @@ the run it's given to, and the first start writes the file.
 
 It won't answer other computers without a key: anything but a loopback address needs `--key`.
 `music-id settings --downloads D:\music-id-data` saves a setting without starting the server.
+
+### Refreshing and updates
+
+The data is kept up to date while the server runs; every half hour it looks for something newer:
+
+- **MusicBrainz:** a full export is made on Wednesdays and Saturdays. Once one of the refresh days (`--refresh-days`) has
+  come, MusicBrainz is asked for its latest export, and a newer one is downloaded, checked against its `SHA256SUMS` and
+  built. When it isn't out yet, it's asked again three hours later. It downloads only into the data folder's own
+  downloads: a folder given with `--downloads` is music-id-fetch's to keep up to date, and is only read.
+- **AcoustID:** for now, the AcoustID days in the downloads folder are replayed as they arrive.
+- Each new build is made beside the data in use and switched to once it's finished. A download or build that fails
+  leaves the data in use as it was, and `last_refresh` in `GET /v1/status` says what happened.
+
+`music-id refresh`, or `POST /v1/refresh`, refreshes now, whatever the day. With a copy running, `music-id refresh`
+asks it; with none, it refreshes itself and stops.
+
+A minute after it starts, and then once a day, it looks for a newer music-id on GitHub and reports it in
+`GET /v1/status` (`"update": { "available": "1.0.0.3" }`). With `--auto-update` it installs it too, after checking it
+against the release's `SHA256SUMS`. As a service, it then stops, and the service manager starts the new version; run
+by hand, it uses the new version from its next start.
 
 ### As a service
 

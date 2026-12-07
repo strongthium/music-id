@@ -94,6 +94,16 @@ internal static class ApiServer
                     if (!Allowed(context, "GET")) await NotAllowedAsync(context, "GET");
                     else await WriteAsync(context, StatusCodes.Status200OK, Api.StatusOf(state));
                     return;
+                case "/v1/refresh":
+                    if (!Allowed(context, "POST")) await NotAllowedAsync(context, "POST");
+                    else if (state.RefreshNow is not { } refresh) await NotReadyAsync(context, state.Data);
+                    else
+                    {
+                        refresh();
+                        await WriteAsync(context, StatusCodes.Status202Accepted, new Api.RefreshStarted(true,
+                            "Refreshing now: MusicBrainz is asked for its latest export, and whatever is newer is built. GET /v1/status shows how it goes."));
+                    }
+                    return;
                 case "/v1/lookup" or "/v1/search":
                     if (!Allowed(context, "POST")) await NotAllowedAsync(context, "POST");
                     else await AnswerAsync(context, state, lookup: path == "/v1/lookup");

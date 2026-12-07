@@ -26,6 +26,36 @@ internal static class StatusCommand
         }
     }
 
+    /// <summary><c>music-id refresh</c> while a copy is running: asks it to refresh now (<c>POST /v1/refresh</c>).</summary>
+    public static async Task<int> AskToRefreshAsync(Settings settings)
+    {
+        var url = settings.Endpoint.LocalUrl();
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        using var request = new HttpRequestMessage(HttpMethod.Post, url + "/v1/refresh");
+        if (settings.Key is { } key) request.Headers.Add(ApiServer.KeyHeader, key);
+        try
+        {
+            using var response = await http.SendAsync(request);
+            if (response.StatusCode == HttpStatusCode.Accepted)
+            {
+                Console.WriteLine($"Asked the music-id running on {url} to refresh now. music-id status shows how it goes.");
+                return 0;
+            }
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                Console.Error.WriteLine($"music-id on {url} needs its API key: give it with --key, or run this where {Settings.FileName} can be read (as root, or an administrator).");
+                return 1;
+            }
+            Console.Error.WriteLine($"music-id on {url} didn't refresh: {(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}");
+            return 1;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
+        {
+            Console.Error.WriteLine($"A music-id is using {settings.DataFolder}, but nothing answered on {url} ({(exception is TaskCanceledException ? "it took too long to answer" : exception.Message)}).");
+            return 1;
+        }
+    }
+
     public static async Task<int> RunAsync(Settings settings)
     {
         var url = settings.Endpoint.LocalUrl();

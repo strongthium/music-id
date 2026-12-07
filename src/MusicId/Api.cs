@@ -37,6 +37,9 @@ internal static class Api
 
     public sealed record UpdateAnswer(string? Available);
 
+    /// <summary>The answer to <c>POST /v1/refresh</c>.</summary>
+    public sealed record RefreshStarted(bool Refreshing, string Message);
+
     public sealed record Status(string Version, bool Ready, DataAnswer Data, IReadOnlyList<SourceAnswer> Sources, UpdateAnswer Update);
 
     public static Status StatusOf(ServerState state)

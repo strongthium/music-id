@@ -226,6 +226,23 @@ public sealed class ServerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_refresh_can_be_asked_for()
+    {
+        var state = new ServerState();
+        var http = await StartAsync(state);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await SendAsync(http, HttpMethod.Post, "/v1/refresh")).Code);   // nothing keeping the data yet
+
+        var asked = 0;
+        state.RefreshNow = () => asked++;
+        var (code, json, _) = await SendAsync(http, HttpMethod.Post, "/v1/refresh");
+        Assert.Equal(HttpStatusCode.Accepted, code);
+        Assert.True(json.GetProperty("refreshing").GetBoolean());
+        Assert.Equal(1, asked);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await SendAsync(http, HttpMethod.Get, "/v1/refresh")).Code);
+        Assert.Equal(1, asked);
+    }
+
+    [Fact]
     public async Task Search_answers_once_MusicBrainz_is_built_and_lookup_waits_for_AcoustID()
     {
         var store = FakeDump.Build(Path.Combine(folder.Path, "mb"));
