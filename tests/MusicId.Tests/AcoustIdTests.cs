@@ -247,6 +247,60 @@ public sealed class AcoustIdTests
     }
 
     [Fact]
+    public void The_store_matches_as_the_reference_index_does()
+    {
+        using var work = new WorkFolder();
+        var downloads = Path.Combine(work.Path, "downloads");
+        var data = Path.Combine(work.Path, "data");
+        WriteDays(downloads, 3);
+        var built = AcoustIdFolder.Build(data, downloads, null, TestContext.Current.CancellationToken);
+        using var store = new AcoustIdStore(built!, AcoustIdFolder.ArchiveFolder(data));
+
+        // The fingerprints as the days give them, put into the reference in the store's doc order, with its tracks and
+        // fingerprint ids. The archive has to give back exactly what was replayed.
+        var made = new Dictionary<int, (uint[] Values, int Length)>
+        {
+            [10] = (Song(100, 900), 200),
+            [11] = (Song(200, 700), 180),
+            [12] = (Song(300, 900), 240),
+            [13] = (Song(400, 900), 210),
+            [14] = (Song(500, 900), 300),
+        };
+        var reference = new MemoryFingerprintIndex();
+        for (int doc = 0; doc < store.Docs; doc++)
+        {
+            var (values, length) = made[store.FingerprintId(doc)];
+            Assert.Equal(length, store.Length(doc));
+            var read = new uint[store.Count(doc)];
+            store.Read(doc, read);
+            Assert.Equal(values, read);
+            Assert.Equal(doc, reference.Add(store.Track(doc), length, values, store.FingerprintId(doc)));
+        }
+
+        // Every song whole, noisy, started later and cut short, and one that isn't there, at several lengths.
+        var queries = made.Values
+            .SelectMany(song => new[] { song.Values, Noisy(song.Values, 21), song.Values[30..], Noisy(song.Values[..400], 22) })
+            .Append(Song(600, 900));
+        int found = 0;
+        foreach (var query in queries)
+        {
+            var terms = Matching.ExtractQuery(query);
+            Dictionary<int, int> storeHits = [], referenceHits = [];
+            store.CountHits(terms, storeHits);
+            reference.CountHits(terms, referenceHits);
+            Assert.Equal(referenceHits.OrderBy(pair => pair.Key), storeHits.OrderBy(pair => pair.Key));
+
+            foreach (var duration in new int?[] { null, 180, 200, 207, 300 })
+            {
+                var expected = FingerprintMatcher.Match(reference, query, duration);
+                Assert.Equal(expected, FingerprintMatcher.Match(store, query, duration));
+                found += expected.Count;
+            }
+        }
+        Assert.True(found > 20, "the queries should find something");
+    }
+
+    [Fact]
     public void A_replay_continues_where_it_stopped()
     {
         using var work = new WorkFolder();

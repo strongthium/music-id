@@ -3,10 +3,10 @@ using System.Numerics;
 namespace Strongthium.MusicId.AcoustId;
 
 /// <summary>
-/// How AcoustID chooses and scores fingerprints, written from the behaviour of its PostgreSQL functions
-/// (<c>acoustid_extract_query</c> and <c>acoustid_compare2</c>) and the settings its server calls them with, so that a
+/// How AcoustID cuts a fingerprint into index terms and scores two fingerprints against each other, written from the
+/// behaviour of its PostgreSQL functions (<c>acoustid_extract_query</c> and <c>acoustid_compare2</c>), so that a
 /// fingerprint scores here exactly as it does at AcoustID. That includes their quirks, each noted where it happens:
-/// changing any of them changes scores.
+/// changing any of them changes scores. How a search uses them is <see cref="FingerprintMatcher"/>.
 /// </summary>
 public static class Matching
 {
@@ -24,18 +24,6 @@ public static class Matching
 
     /// <summary>AcoustID's server compares with alignments of up to 80 values either way.</summary>
     public const int MaxOffset = 80;
-
-    /// <summary>Only matches scoring above this are answers.</summary>
-    public const float MinScore = 0.4f;
-
-    /// <summary>A fingerprint's song length may differ from the asked duration by this many seconds.</summary>
-    public const int MaxLengthDifference = 7;
-
-    /// <summary>The index's best candidates compared in full, at most.</summary>
-    public const int MaxCandidates = 20;
-
-    /// <summary>A candidate needs more than this share (in percent) of the best candidate's shared terms.</summary>
-    public const int MinCandidatePercent = 10;
 
     /// <summary>
     /// The index terms of a fingerprint: up to 120 distinct masked values, skipping silence, starting 80 values in (or

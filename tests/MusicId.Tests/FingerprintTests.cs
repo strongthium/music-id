@@ -1,4 +1,4 @@
-using Strongthium.MusicId.Fingerprints;
+using Strongthium.MusicId.AcoustId;
 
 namespace Strongthium.MusicId.Tests;
 
@@ -20,9 +20,9 @@ public sealed class FingerprintTests
     [MemberData(nameof(Examples))]
     public void Reads_and_writes_Chromaprints_examples(byte[] compressed, uint[] values)
     {
-        Assert.True(Chromaprint.TryDecompress(compressed, out var fingerprint, out var problem), problem);
-        Assert.Equal(1, fingerprint.Algorithm);
-        Assert.Equal(values, fingerprint.Values);
+        Assert.True(Chromaprint.TryDecode(compressed, out var read, out var algorithm, out var problem), problem);
+        Assert.Equal(1, algorithm);
+        Assert.Equal(values, read);
         Assert.Equal(compressed, Chromaprint.Compress(values));
     }
 
@@ -39,9 +39,8 @@ public sealed class FingerprintTests
             Assert.DoesNotContain('=', text);
             Assert.DoesNotContain('+', text);
             Assert.DoesNotContain('/', text);
-            var back = Chromaprint.Decode(text);
-            Assert.Equal(Chromaprint.DefaultAlgorithm, back.Algorithm);
-            Assert.Equal(values, back.Values);
+            Assert.Equal(values, Chromaprint.Decode(text, out var algorithm));
+            Assert.Equal(Chromaprint.DefaultAlgorithm, algorithm);
         }
     }
 
@@ -53,9 +52,8 @@ public sealed class FingerprintTests
         Assert.Equal([2, 0, 1, 44], bytes[..4]);
 
         var standard = Convert.ToBase64String(bytes); // + and /, with padding
-        var fingerprint = Chromaprint.Decode("  " + standard + "\n");
-        Assert.Equal(2, fingerprint.Algorithm);
-        Assert.Equal(values, fingerprint.Values);
+        Assert.Equal(values, Chromaprint.Decode("  " + standard + "\n", out var algorithm));
+        Assert.Equal(2, algorithm);
     }
 
     [Theory]
@@ -64,18 +62,19 @@ public sealed class FingerprintTests
     [InlineData("AQAAAg")] // two values, and no data for them
     [InlineData("AQAAAQ*")] // not base64
     [InlineData("AQAAA")] // a length base64 can't have
+    [InlineData("AQ____")] // 16 million values claimed in a few bytes: refused before anything is set aside for them
     public void Refuses_what_isnt_a_fingerprint(string text)
     {
-        Assert.False(Chromaprint.TryDecode(text, out _, out var problem));
+        Assert.False(Chromaprint.TryDecode(text, out _, out _, out var problem));
         Assert.NotEmpty(problem);
-        Assert.Throws<FormatException>(() => Chromaprint.Decode(text));
+        Assert.Throws<FormatException>(() => Chromaprint.Decode(text, out _));
     }
 
     [Fact]
     public void Refuses_a_fingerprint_whose_long_gaps_are_missing()
     {
         var bytes = Chromaprint.Compress([1u << 20]);
-        Assert.False(Chromaprint.TryDecompress(bytes.AsSpan(0, bytes.Length - 1), out _, out var problem));
+        Assert.False(Chromaprint.TryDecode(bytes.AsSpan(0, bytes.Length - 1), out _, out _, out var problem));
         Assert.Contains("long gaps", problem);
     }
 
@@ -84,7 +83,7 @@ public sealed class FingerprintTests
     {
         var values = Enumerable.Range(0, 400).Select(i => (uint)i << 8 | 0xF).ToArray();
         var terms = Matching.ExtractQuery(values);
-        Assert.Equal(Matching.QuerySize, terms.Length);
+        Assert.Equal(Matching.QueryLength, terms.Length);
         Assert.Equal((uint)80 << 8, terms[0]);
         Assert.Equal((uint)199 << 8, terms[^1]);
 
@@ -163,9 +162,9 @@ public sealed class FingerprintTests
         var random = new Random(6);
         var index = new MemoryFingerprintIndex();
         var songs = Enumerable.Range(0, 50).Select(_ => Song(random, 950)).ToList();
-        for (var track = 0; track < songs.Count; track++) index.Add(track, seconds: 118, songs[track]);
+        for (var track = 0; track < songs.Count; track++) index.Add(track, length: 118, songs[track]);
         // Track 7 has a second, poorer fingerprint too.
-        var poorer = index.Add(7, seconds: 119, Noisy(random, songs[7], bits: 5));
+        var poorer = index.Add(7, length: 119, Noisy(random, songs[7], bits: 5));
 
         var query = Noisy(random, songs[7][8..], bits: 1);
         var matches = FingerprintMatcher.Match(index, query, duration: 117);
@@ -181,14 +180,14 @@ public sealed class FingerprintTests
         var random = new Random(8);
         var index = new MemoryFingerprintIndex();
         var song = Song(random, 950);
-        index.Add(1, seconds: 118, song);
-        index.Add(2, seconds: 200, Noisy(random, song, bits: 1));
+        index.Add(1, length: 118, song);
+        index.Add(2, length: 200, Noisy(random, song, bits: 1));
 
         Assert.Equal([1], FingerprintMatcher.Match(index, song, duration: 125).Select(match => match.Track));
         Assert.Empty(FingerprintMatcher.Match(index, song, duration: 126));
-        Assert.Equal([1], FingerprintMatcher.Match(index, song, duration: 140, durationDifference: 30).Select(match => match.Track));
+        Assert.Equal([1], FingerprintMatcher.Match(index, song, duration: 140, lengthDifference: 30).Select(match => match.Track));
         // Unknown length: both.
-        Assert.Equal([1, 2], FingerprintMatcher.Match(index, song, duration: 0).Select(match => match.Track));
+        Assert.Equal([1, 2], FingerprintMatcher.Match(index, song, duration: null).Select(match => match.Track));
     }
 
     [Fact]
@@ -197,7 +196,7 @@ public sealed class FingerprintTests
         var random = new Random(9);
         var index = new MemoryFingerprintIndex();
         var song = Song(random, 950);
-        for (var track = 0; track < 12; track++) index.Add(track, seconds: 118, Noisy(random, song, bits: track % 6));
+        for (var track = 0; track < 12; track++) index.Add(track, length: 118, Noisy(random, song, bits: track % 6));
 
         var matches = FingerprintMatcher.Match(index, song, duration: 118);
         Assert.Equal(FingerprintMatcher.MaxResults, matches.Count);
@@ -211,7 +210,7 @@ public sealed class FingerprintTests
     {
         var random = new Random(10);
         var index = new MemoryFingerprintIndex();
-        for (var track = 0; track < 20; track++) index.Add(track, seconds: 118, Song(random, 950));
+        for (var track = 0; track < 20; track++) index.Add(track, length: 118, Song(random, 950));
         Assert.Empty(FingerprintMatcher.Match(index, Song(random, 950), duration: 118));
         Assert.Empty(FingerprintMatcher.Match(index, [Matching.Silence], duration: 118));
         Assert.Empty(FingerprintMatcher.Match(new MemoryFingerprintIndex(), Song(random, 950), duration: 118));
@@ -223,9 +222,75 @@ public sealed class FingerprintTests
         var random = new Random(11);
         var index = new MemoryFingerprintIndex();
         var song = Song(random, 950);
-        index.Add(42, seconds: 118, song);
-        var query = Chromaprint.Decode(Chromaprint.Encode(Noisy(random, song[16..], bits: 1)));
-        Assert.Equal(42, Assert.Single(FingerprintMatcher.Match(index, query.Values, duration: 116)).Track);
+        index.Add(42, length: 118, song);
+        var query = Chromaprint.Decode(Chromaprint.Encode(Noisy(random, song[16..], bits: 1)), out _);
+        Assert.Equal(42, Assert.Single(FingerprintMatcher.Match(index, query, duration: 116)).Track);
+    }
+
+    [Fact]
+    public void A_candidate_needs_more_than_a_tenth_of_the_top_count()
+    {
+        // The query shares all 120 of its terms with itself, exactly 12 (a tenth) with one copy and 13 with another.
+        // Each copy differs only in bit 4 of the values it changes, so it would score well if it were a candidate.
+        var song = Song(new Random(12), 950);
+        var terms = Matching.ExtractQuery(song);
+        Assert.Equal(Matching.QueryLength, terms.Length);
+        uint[] Sharing(int kept) => song.Select((value, i) => i >= Matching.QueryStart + kept && i < Matching.QueryStart + Matching.QueryLength ? value ^ 0x10 : value).ToArray();
+
+        var index = new MemoryFingerprintIndex();
+        index.Add(1, length: 118, song);
+        index.Add(2, length: 118, Sharing(12));
+        index.Add(3, length: 118, Sharing(13));
+        var hits = new Dictionary<int, int>();
+        index.CountHits(terms, hits);
+        Assert.Equal([120, 12, 13], hits.OrderBy(pair => pair.Key).Select(pair => pair.Value));
+        Assert.True(Matching.Compare(Sharing(12), song) > 0.9f);
+
+        Assert.Equal([1, 3], FingerprintMatcher.Match(index, song, duration: 118).Select(match => match.Track));
+    }
+
+    [Fact]
+    public void Equal_counts_and_equal_scores_go_by_AcoustIDs_fingerprint_id()
+    {
+        // 25 identical fingerprints on 25 tracks, added in the opposite order to their fingerprint ids: the 20 candidates
+        // are the lowest ids, and the 10 answers the lowest of those, lowest first.
+        var song = Song(new Random(13), 950);
+        var index = new MemoryFingerprintIndex();
+        for (var track = 0; track < 25; track++) index.Add(track, length: 118, song, fingerprintId: 1000 - track);
+
+        var matches = FingerprintMatcher.Match(index, song, duration: 118);
+        Assert.Equal(Enumerable.Range(0, 10).Select(i => 976 + i), matches.Select(match => match.FingerprintId));
+        Assert.Equal(Enumerable.Range(0, 10).Select(i => 24 - i), matches.Select(match => match.Track));
+        Assert.All(matches, match => Assert.Equal(1f, match.Score));
+    }
+
+    [Fact]
+    public void The_length_is_checked_after_the_candidates_are_chosen()
+    {
+        // The 20 lowest fingerprint ids are of the wrong length, so the candidates are all left out, and the 5 of the
+        // right length never become candidates: as at AcoustID, nothing is found.
+        var song = Song(new Random(14), 950);
+        var index = new MemoryFingerprintIndex();
+        for (var track = 0; track < 25; track++) index.Add(track, length: track < 20 ? 300 : 118, song, fingerprintId: track + 1);
+
+        Assert.Empty(FingerprintMatcher.Match(index, song, duration: 118));
+        Assert.Equal(10, FingerprintMatcher.Match(index, song, duration: 300).Count);
+        Assert.Equal(10, FingerprintMatcher.Match(index, song, duration: null).Count);
+    }
+
+    [Fact]
+    public void A_lookup_keeps_the_limit_and_the_length_window_within_bounds()
+    {
+        var random = new Random(15);
+        var index = new MemoryFingerprintIndex();
+        var song = Song(random, 950);
+        for (var track = 0; track < 12; track++) index.Add(track, length: 118, song);
+
+        Assert.Equal(FingerprintMatcher.MaxResults, FingerprintMatcher.Match(index, song, duration: 118, limit: 50).Count);
+        Assert.Single(FingerprintMatcher.Match(index, song, duration: 118, limit: 0));
+        Assert.Empty(FingerprintMatcher.Match(index, song, duration: 158, lengthDifference: 100));   // kept to 30
+        Assert.Equal(10, FingerprintMatcher.Match(index, song, duration: 148, lengthDifference: 100).Count);
+        Assert.Empty(FingerprintMatcher.Match(index, song, duration: 119, lengthDifference: -5));    // kept to 0
     }
 
     /// <summary>A made-up song: random values that change gradually, as a real fingerprint's do from one value to

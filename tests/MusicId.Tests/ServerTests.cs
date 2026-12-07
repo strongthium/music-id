@@ -95,6 +95,31 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.Equal("1.0.0.3", json.GetProperty("update").GetProperty("available").GetString());
     }
 
+    [Fact]
+    public async Task Once_both_are_built_status_reports_AcoustID_and_lookups_answer_501_until_they_exist()
+    {
+        var state = new ServerState
+        {
+            Data = new DataStatus(true, new MusicBrainzData("20261205-002220", 2, 3), new AcoustIdData(new DateOnly(2026, 12, 5), 95_222_388),
+                DateTimeOffset.UnixEpoch, false, null, null),
+        };
+        var http = await StartAsync(state);
+
+        var (_, status, _) = await SendAsync(http, HttpMethod.Get, "/v1/status");
+        Assert.True(status.GetProperty("ready").GetBoolean());
+        var acoustId = status.GetProperty("data").GetProperty("acoustid");
+        Assert.Equal("2026-12-05", acoustId.GetProperty("through").GetString());
+        Assert.Equal(95_222_388, acoustId.GetProperty("fingerprints").GetInt64());
+
+        foreach (var (path, body) in new[] { ("/v1/lookup", """{ "fingerprint": "AQADtE", "duration": 215 }"""), ("/v1/search", """{ "title": "Something" }""") })
+        {
+            var (code, json, response) = await SendAsync(http, HttpMethod.Post, path, body);
+            Assert.Equal(HttpStatusCode.NotImplemented, code);
+            Assert.NotEmpty(json.GetProperty("error").GetString()!);
+            Assert.Null(response.Headers.RetryAfter);
+        }
+    }
+
     [Theory]
     [InlineData("/v1/lookup", """{ "fingerprint": "AQADtE", "duration": 215 }""")]
     [InlineData("/v1/search", """{ "artist": "Someone", "title": "Something" }""")]

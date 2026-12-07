@@ -4,14 +4,16 @@ using Strongthium.MusicId.MusicBrainz;
 
 namespace Strongthium.MusicId.AcoustId;
 
-/// <summary>A fingerprint match: the AcoustID, its score, and the recordings it links to (most submitted first).</summary>
-public sealed record FingerprintMatch(float Score, Guid AcoustId, int FingerprintId, IReadOnlyList<(Guid Mbid, int Submissions)> Recordings);
+/// <summary>A fingerprint match as an answer gives it: the score, the AcoustID, the fingerprint that matched, and the
+/// recordings the AcoustID links to (most submitted first).</summary>
+public sealed record AcoustIdMatch(float Score, Guid AcoustId, int FingerprintId, IReadOnlyList<(Guid Mbid, int Submissions)> Recordings);
 
 /// <summary>
-/// The AcoustID index, memory-mapped, and the fingerprint search: the index's best candidates by shared query terms,
-/// then a full comparison of each, as AcoustID searches (<see cref="Matching"/>).
+/// The AcoustID index, memory-mapped: the docs (the fingerprints of AcoustIDs with a link), their tracks and links,
+/// and the term lists. As an <see cref="IFingerprintIndex"/> it counts shared terms and reads fingerprints from the
+/// archive; the search itself is <see cref="FingerprintMatcher"/>.
 /// </summary>
-public sealed unsafe class AcoustIdStore : IDisposable
+public sealed unsafe class AcoustIdStore : IFingerprintIndex, IDisposable
 {
     readonly MappedArray<DocRecord> docs;
     readonly MappedArray<IndexTrack> tracks;
@@ -82,66 +84,25 @@ public sealed unsafe class AcoustIdStore : IDisposable
         archive.Dispose();
     }
 
-    [ThreadStatic] static Dictionary<int, int>? hitsScratch;
     [ThreadStatic] static int[]? listScratch;
-    [ThreadStatic] static uint[]? valuesScratch;
 
     /// <summary>
-    /// Searches for a fingerprint (its raw values). <paramref name="duration"/> is the song's length in seconds: when
-    /// it's given, only fingerprints of songs within 7 seconds of it count, as at AcoustID. Returns the best match for
-    /// each AcoustID, best first, at most <paramref name="limit"/>.
+    /// Searches for a fingerprint (its raw values) through <see cref="FingerprintMatcher"/>. <paramref name="duration"/>
+    /// is the song's length in seconds, or null when it isn't known. Returns the best match for each AcoustID, best
+    /// first, at most <paramref name="limit"/>.
     /// </summary>
-    public List<FingerprintMatch> Search(ReadOnlySpan<uint> query, int? duration, int limit = 10)
+    public List<AcoustIdMatch> Search(ReadOnlySpan<uint> query, int? duration, int limit = FingerprintMatcher.MaxResults,
+        int lengthDifference = FingerprintMatcher.LengthDifference)
     {
-        var results = new List<FingerprintMatch>();
-        Span<uint> queryTerms = stackalloc uint[Matching.QueryLength];
-        int termCount = Matching.ExtractQuery(query, queryTerms);
-        if (termCount == 0 || docs.Length == 0) return results;
-
-        // Shared terms per doc.
-        var hits = hitsScratch ??= new Dictionary<int, int>();
-        hits.Clear();
-        for (int i = 0; i < termCount; i++)
-        {
-            var list = Postings(queryTerms[i] >> (32 - IndexBuilder.TermBits));
-            foreach (var doc in list) hits[doc] = hits.GetValueOrDefault(doc) + 1;
-        }
-        if (hits.Count == 0) return results;
-
-        // The best candidates: at most 20, each with more than a tenth of the best one's count. Equal counts go in
-        // AcoustID's fingerprint order.
-        var candidates = hits.Select(pair => (Doc: pair.Key, Count: pair.Value)).ToList();
-        candidates.Sort((a, b) => a.Count != b.Count ? b.Count.CompareTo(a.Count) : docs[a.Doc].FingerprintId.CompareTo(docs[b.Doc].FingerprintId));
-        double floor = candidates[0].Count * Matching.MinCandidatePercent / 100.0;
-
-        var scored = new List<(int Doc, float Score)>();
-        var values = valuesScratch ??= new uint[4096];
-        foreach (var (doc, count) in candidates.Take(Matching.MaxCandidates))
-        {
-            if (count <= floor) break;
-            ref readonly var record = ref docs[doc];
-            if (duration is int seconds && Math.Abs(record.Length - seconds) > Matching.MaxLengthDifference) continue;
-            if (values.Length < record.Count) valuesScratch = values = new uint[record.Count];
-            var stored = values.AsSpan(0, record.Count);
-            archive.Read(record.Location, stored);
-            float score = Matching.Compare(stored, query);
-            if (score > Matching.MinScore) scored.Add((doc, score));
-        }
-
-        // Best first; the best fingerprint of each AcoustID answers for it.
-        scored.Sort((a, b) => a.Score != b.Score ? b.Score.CompareTo(a.Score) : docs[a.Doc].FingerprintId.CompareTo(docs[b.Doc].FingerprintId));
-        var seen = new HashSet<int>();
-        foreach (var (doc, score) in scored)
-        {
-            ref readonly var record = ref docs[doc];
-            if (!seen.Add(record.Track)) continue;
-            results.Add(new FingerprintMatch(score, tracks[record.Track].Gid.ToGuid(), record.FingerprintId, Recordings(record.Track)));
-            if (results.Count == limit) break;
-        }
-        return results;
+        var matches = FingerprintMatcher.Match(this, query, duration, limit, lengthDifference);
+        return matches.ConvertAll(match => new AcoustIdMatch(match.Score, AcoustIdOf(match.Track), match.FingerprintId, Recordings(match.Track)));
     }
 
-    List<(Guid Mbid, int Submissions)> Recordings(int track)
+    /// <summary>The AcoustID (its gid) of a track in the index.</summary>
+    public Guid AcoustIdOf(int track) => tracks[track].Gid.ToGuid();
+
+    /// <summary>The recordings a track in the index links to, the most submitted first.</summary>
+    public List<(Guid Mbid, int Submissions)> Recordings(int track)
     {
         ref readonly var t = ref tracks[track];
         var list = new List<(Guid, int)>(t.LinkCount);
@@ -149,6 +110,23 @@ public sealed unsafe class AcoustIdStore : IDisposable
         list.Sort((a, b) => b.Item2.CompareTo(a.Item2));
         return list;
     }
+
+    public void CountHits(ReadOnlySpan<uint> terms, Dictionary<int, int> hits)
+    {
+        foreach (var term in terms)
+            foreach (var doc in Postings(term >> (32 - IndexBuilder.TermBits)))
+                hits[doc] = hits.GetValueOrDefault(doc) + 1;
+    }
+
+    public int FingerprintId(int doc) => docs[doc].FingerprintId;
+
+    public int Length(int doc) => docs[doc].Length;
+
+    public int Track(int doc) => docs[doc].Track;
+
+    public int Count(int doc) => docs[doc].Count;
+
+    public void Read(int doc, Span<uint> values) => archive.Read(docs[doc].Location, values);
 
     /// <summary>The docs that have a term (its top 28 bits).</summary>
     internal ReadOnlySpan<int> Postings(uint term)

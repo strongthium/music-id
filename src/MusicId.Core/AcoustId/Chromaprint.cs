@@ -13,32 +13,69 @@ public static class Chromaprint
     public const int DefaultAlgorithm = 1;
 
     /// <summary>Reads a compressed fingerprint. Throws <see cref="FormatException"/> when it isn't one.</summary>
-    public static uint[] Decode(string text, out int algorithm)
+    public static uint[] Decode(string text, out int algorithm) =>
+        TryDecode(text, out var values, out algorithm, out var problem) ? values : throw new FormatException(problem);
+
+    public static uint[] Decode(ReadOnlySpan<byte> data, out int algorithm) =>
+        TryDecode(data, out var values, out algorithm, out var problem) ? values : throw new FormatException(problem);
+
+    /// <summary>
+    /// Reads a compressed fingerprint, or says in <paramref name="problem"/> why it isn't one. Takes URL-safe or standard
+    /// base64, with or without padding, as clients send either.
+    /// </summary>
+    public static bool TryDecode(string text, out uint[] values, out int algorithm, out string problem)
     {
-        var bytes = FromBase64Url(text);
-        return Decode(bytes, out algorithm);
+        values = [];
+        algorithm = 0;
+        if (!TryFromBase64(text, out var bytes))
+        {
+            problem = "The fingerprint isn't base64.";
+            return false;
+        }
+        return TryDecode(bytes, out values, out algorithm, out problem);
     }
 
-    public static uint[] Decode(ReadOnlySpan<byte> data, out int algorithm)
+    public static bool TryDecode(ReadOnlySpan<byte> data, out uint[] values, out int algorithm, out string problem)
     {
-        if (data.Length < 4) throw new FormatException("The fingerprint is too short.");
+        values = [];
+        algorithm = 0;
+        if (data.Length < 4)
+        {
+            problem = "The fingerprint is too short to be one.";
+            return false;
+        }
         algorithm = data[0];
         int count = (data[1] << 16) | (data[2] << 8) | data[3];
-        var values = new uint[count];
-        if (count == 0) return values;
+        // Every value takes at least one 3-bit number, so a count the data can't hold is refused before anything is
+        // set aside for it.
+        if (count > (data.Length - 4) * 8L / 3)
+        {
+            problem = $"The fingerprint ends before its {count:N0} values do.";
+            return false;
+        }
+        if (count == 0)
+        {
+            problem = "";
+            return true;
+        }
 
         // The 3-bit numbers run until the count-th zero; the 5-bit ones start at the next whole byte.
         var normal = new BitReader(data[4..]);
         int zeros = 0, normals = 0;
         while (zeros < count)
         {
-            if (!normal.TryRead(3, out var n)) throw new FormatException("The fingerprint ends early.");
+            if (!normal.TryRead(3, out var n))
+            {
+                problem = $"The fingerprint ends before its {count:N0} values do.";
+                return false;
+            }
             normals++;
             if (n == 0) zeros++;
         }
         var exceptions = new BitReader(data[(4 + (normals * 3 + 7) / 8)..]);
         normal = new BitReader(data[4..]);
 
+        var result = new uint[count];
         uint value = 0;
         int bit = 0, index = 0;
         for (int i = 0; i < normals; i++)
@@ -46,25 +83,40 @@ public static class Chromaprint
             normal.TryRead(3, out var n);
             if (n == 0)
             {
-                values[index++] = value;
+                result[index++] = value;
                 bit = 0;
                 continue;
             }
             if (n == 7)
             {
-                if (!exceptions.TryRead(5, out var more)) throw new FormatException("The fingerprint ends early.");
+                if (!exceptions.TryRead(5, out var more))
+                {
+                    problem = "The fingerprint ends before its long gaps do.";
+                    return false;
+                }
                 n += more;
             }
             bit += (int)n;
-            if (bit > 32) throw new FormatException("The fingerprint has a bit past the 32nd.");
+            if (bit > 32)
+            {
+                problem = "The fingerprint has a bit past the 32nd.";
+                return false;
+            }
             value ^= 1u << (bit - 1);
         }
-        return values;
+        values = result;
+        problem = "";
+        return true;
     }
 
     /// <summary>Writes a fingerprint as <c>fpcalc</c> does.</summary>
-    public static string Encode(ReadOnlySpan<uint> values, int algorithm = DefaultAlgorithm)
+    public static string Encode(ReadOnlySpan<uint> values, int algorithm = DefaultAlgorithm) =>
+        Convert.ToBase64String(Compress(values, algorithm)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    /// <summary>The compressed bytes, before base64.</summary>
+    public static byte[] Compress(ReadOnlySpan<uint> values, int algorithm = DefaultAlgorithm)
     {
+        if (values.Length > 0xFFFFFF) throw new ArgumentException("A fingerprint holds at most 16,777,215 values.", nameof(values));
         var normal = new BitWriter();
         var exceptions = new BitWriter();
         uint previous = 0;
@@ -93,20 +145,28 @@ public static class Chromaprint
         };
         bytes.AddRange(normal.Bytes);
         bytes.AddRange(exceptions.Bytes);
-        return Convert.ToBase64String(bytes.ToArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        return bytes.ToArray();
     }
 
-    static byte[] FromBase64Url(string text)
+    static bool TryFromBase64(string text, out byte[] bytes)
     {
+        bytes = [];
         text = text.Trim().Replace('-', '+').Replace('_', '/');
         switch (text.Length % 4)
         {
             case 2: text += "=="; break;
             case 3: text += "="; break;
-            case 1: throw new FormatException("The fingerprint isn't base64.");
+            case 1: return false;
         }
-        try { return Convert.FromBase64String(text); }
-        catch (FormatException) { throw new FormatException("The fingerprint isn't base64."); }
+        try
+        {
+            bytes = Convert.FromBase64String(text);
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
     }
 
     ref struct BitReader(ReadOnlySpan<byte> data)
