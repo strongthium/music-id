@@ -95,28 +95,198 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.Equal("1.0.0.3", json.GetProperty("update").GetProperty("available").GetString());
     }
 
-    [Fact]
-    public async Task Once_both_are_built_status_reports_AcoustID_and_lookups_answer_501_until_they_exist()
+    /// <summary>Both built: the made-up MusicBrainz export (with SearchTests' extra songs), and the made-up AcoustID days,
+    /// whose links name its recordings. AcoustID track 1 (with track 2 merged into it) links Song One, submitted 3 times,
+    /// and Song Two, once.</summary>
+    private (ServerState State, Action Close) BothBuilt()
     {
+        var store = FakeDump.Build(Path.Combine(folder.Path, "mb"), change: SearchTests.MoreSongs);
+        var downloads = Path.Combine(folder.Path, "downloads");
+        var data = Path.Combine(folder.Path, "data");
+        AcoustIdTests.WriteDays(downloads, 3, new Dictionary<Guid, Guid> { [AcoustIdTests.RecordingA] = SongOne, [AcoustIdTests.RecordingB] = SongTwo });
+        var index = AcoustId.AcoustIdFolder.Build(data, downloads, null, TestContext.Current.CancellationToken);
+        var acoustId = new AcoustId.AcoustIdStore(index!, AcoustId.AcoustIdFolder.ArchiveFolder(data));
         var state = new ServerState
         {
-            Data = new DataStatus(true, new MusicBrainzData("20261205-002220", 2, 3), new AcoustIdData(new DateOnly(2026, 12, 5), 95_222_388),
-                DateTimeOffset.UnixEpoch, false, null, null),
+            MusicBrainz = store,
+            AcoustId = acoustId,
+            Data = new DataStatus(true, new MusicBrainzData(FakeDump.Export, store.RecordingCount, store.ReleaseCount),
+                new AcoustIdData(acoustId.Manifest.Through, acoustId.Manifest.Fingerprints), DateTimeOffset.UnixEpoch, false, null, null),
         };
-        var http = await StartAsync(state);
-
-        var (_, status, _) = await SendAsync(http, HttpMethod.Get, "/v1/status");
-        Assert.True(status.GetProperty("ready").GetBoolean());
-        var acoustId = status.GetProperty("data").GetProperty("acoustid");
-        Assert.Equal("2026-12-05", acoustId.GetProperty("through").GetString());
-        Assert.Equal(95_222_388, acoustId.GetProperty("fingerprints").GetInt64());
-
-        foreach (var (path, body) in new[] { ("/v1/lookup", """{ "fingerprint": "AQADtE", "duration": 215 }"""), ("/v1/search", """{ "title": "Something" }""") })
+        return (state, () =>
         {
-            var (code, json, response) = await SendAsync(http, HttpMethod.Post, path, body);
-            Assert.Equal(HttpStatusCode.NotImplemented, code);
-            Assert.NotEmpty(json.GetProperty("error").GetString()!);
-            Assert.Null(response.Headers.RetryAfter);
+            acoustId.Dispose();
+            store.Dispose();
+        });
+    }
+
+    private static readonly Guid SongOne = Guid.Parse("11111111-0000-4000-8000-000000005000");
+    private static readonly Guid SongTwo = Guid.Parse("11111111-0000-4000-8000-000000005001");
+
+    private static string Body(object value) => JsonSerializer.Serialize(value);
+
+    [Fact]
+    public async Task A_fingerprint_finds_its_AcoustID_and_the_recordings_it_links_to()
+    {
+        var (state, close) = BothBuilt();
+        try
+        {
+            var http = await StartAsync(state);
+            var (_, status, _) = await SendAsync(http, HttpMethod.Get, "/v1/status");
+            Assert.True(status.GetProperty("ready").GetBoolean());
+            Assert.Equal("2011-08-21", status.GetProperty("data").GetProperty("acoustid").GetProperty("through").GetString());
+
+            // A noisy copy of track 2's fingerprint: track 2 was merged into track 1.
+            var song = AcoustIdTests.Noisy(AcoustIdTests.Song(200, 700), 11);
+            var fingerprint = AcoustId.Chromaprint.Encode(song);
+            var (code, json, _) = await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint, duration = 180 }));
+            Assert.Equal(HttpStatusCode.OK, code);
+            var results = json.GetProperty("results");
+            Assert.Equal(2, results.GetArrayLength());
+            var first = results[0];
+            Assert.Equal("fingerprint", first.GetProperty("by").GetString());
+            Assert.Equal(AcoustIdTests.Track1.ToString(), first.GetProperty("acoustid").GetString());
+            Assert.InRange(first.GetProperty("score").GetDouble(), 0.8, 0.9999);
+            Assert.Equal(SongOne.ToString(), first.GetProperty("recording").GetProperty("mbid").GetString());   // submitted more often
+            Assert.Equal("Ada Band", first.GetProperty("recording").GetProperty("artists")[0].GetProperty("name").GetString());
+            Assert.Equal("22222222-0000-4000-8000-000000000100", first.GetProperty("releases")[0].GetProperty("mbid").GetString());
+            Assert.Equal(SongTwo.ToString(), results[1].GetProperty("recording").GetProperty("mbid").GetString());
+            Assert.Equal(first.GetProperty("score").GetDouble(), results[1].GetProperty("score").GetDouble());
+            var licenses = json.GetProperty("licenses");
+            Assert.Equal("CC0-1.0", licenses.GetProperty("musicbrainz").GetString());
+            Assert.Equal("CC-BY-NC-SA-3.0", licenses.GetProperty("genres").GetString());
+            Assert.Equal("CC-BY-SA-3.0", licenses.GetProperty("acoustid").GetString());
+
+            // The same as 32-bit integers; signed or not, as clients write them.
+            var raw = song.Select((value, i) => i % 2 == 0 ? (long)unchecked((int)value) : value).ToArray();
+            var (_, same, _) = await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint_raw = raw, duration = 180 }));
+            Assert.Equal(json.GetProperty("results").ToString(), same.GetProperty("results").ToString());
+
+            // Options: the limit, no genres, no releases, and the length check.
+            var (_, one, _) = await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint, duration = 180, limit = 1, genres = false, releases = 0 }));
+            var only = Assert.Single(one.GetProperty("results").EnumerateArray());
+            Assert.Equal(0, only.GetProperty("releases").GetArrayLength());
+            Assert.False(only.GetProperty("recording").TryGetProperty("genres", out _));
+            Assert.False(one.GetProperty("licenses").TryGetProperty("genres", out _));
+            Assert.Equal(0, (await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint, duration = 400 }))).Json.GetProperty("results").GetArrayLength());
+            Assert.Equal(2, (await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint }))).Json.GetProperty("results").GetArrayLength());
+
+            // A song that isn't there, and one whose AcoustID lost its link.
+            foreach (var other in new[] { AcoustIdTests.Song(600, 900), AcoustIdTests.Song(300, 900) })
+            {
+                var (nothingCode, nothing, _) = await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint = AcoustId.Chromaprint.Encode(other) }));
+                Assert.Equal(HttpStatusCode.OK, nothingCode);
+                Assert.Equal(0, nothing.GetProperty("results").GetArrayLength());
+            }
+        }
+        finally
+        {
+            close();
+        }
+    }
+
+    [Fact]
+    public async Task Text_finds_recordings_and_albums()
+    {
+        var (state, close) = BothBuilt();
+        try
+        {
+            var http = await StartAsync(state);
+            var (code, json, _) = await SendAsync(http, HttpMethod.Post, "/v1/search", Body(new { artist = "Ada Band", title = "Song One", duration = 215 }));
+            Assert.Equal(HttpStatusCode.OK, code);
+            var first = json.GetProperty("results")[0];
+            Assert.Equal("text", first.GetProperty("by").GetString());
+            Assert.Equal(1.0, first.GetProperty("score").GetDouble());
+            Assert.False(first.TryGetProperty("acoustid", out _));
+            Assert.Equal(SongOne.ToString(), first.GetProperty("recording").GetProperty("mbid").GetString());
+            Assert.False(json.GetProperty("licenses").TryGetProperty("acoustid", out _));
+            Assert.Equal("CC-BY-NC-SA-3.0", json.GetProperty("licenses").GetProperty("genres").GetString());
+
+            // The album asked for comes first among the releases.
+            var (_, live, _) = await SendAsync(http, HttpMethod.Post, "/v1/search", Body(new { artist = "Ada Band", title = "Song One", album = "Live Bootleg" }));
+            var release = live.GetProperty("results")[0].GetProperty("releases")[0];
+            Assert.Equal("22222222-0000-4000-8000-000000000102", release.GetProperty("mbid").GetString());
+            Assert.Equal("Song One (live)", release.GetProperty("track").GetProperty("title").GetString());
+
+            // An album alone: the release, with its whole track list, and no recording.
+            var (_, album, _) = await SendAsync(http, HttpMethod.Post, "/v1/search", Body(new { artist = "Ada Band", album = "First Album" }));
+            var albumResult = Assert.Single(album.GetProperty("results").EnumerateArray());
+            Assert.False(albumResult.TryGetProperty("recording", out _));
+            var albumRelease = Assert.Single(albumResult.GetProperty("releases").EnumerateArray());
+            Assert.Equal("22222222-0000-4000-8000-000000000100", albumRelease.GetProperty("mbid").GetString());
+            Assert.Equal(2, albumRelease.GetProperty("media").GetArrayLength());
+
+            var (_, none, _) = await SendAsync(http, HttpMethod.Post, "/v1/search", Body(new { title = "Not A Song" }));
+            Assert.Equal(0, none.GetProperty("results").GetArrayLength());
+        }
+        finally
+        {
+            close();
+        }
+    }
+
+    [Fact]
+    public async Task Search_answers_once_MusicBrainz_is_built_and_lookup_waits_for_AcoustID()
+    {
+        var store = FakeDump.Build(Path.Combine(folder.Path, "mb"));
+        try
+        {
+            var http = await StartAsync(new ServerState { MusicBrainz = store });
+            Assert.Equal(HttpStatusCode.OK, (await SendAsync(http, HttpMethod.Post, "/v1/search", Body(new { title = "Song One" }))).Code);
+            var (code, json, response) = await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint = AcoustId.Chromaprint.Encode(AcoustIdTests.Song(1, 900)) }));
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, code);
+            Assert.StartsWith("not ready", json.GetProperty("error").GetString());
+            Assert.NotNull(response.Headers.RetryAfter);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    public static TheoryData<string, string, string> BadRequests => new()
+    {
+        { "/v1/lookup", "{", "isn't JSON" },
+        { "/v1/lookup", "[1, 2]", "a JSON object" },
+        { "/v1/lookup", "{}", "fingerprint is missing" },
+        { "/v1/lookup", """{ "fingerprint": "AQAAAQE", "fingerprint_raw": [1] }""", "not both" },
+        { "/v1/lookup", """{ "fingerprint": 5 }""", "fingerprint is a string" },
+        { "/v1/lookup", """{ "fingerprint": "AQ____" }""", "isn't a Chromaprint fingerprint" },
+        { "/v1/lookup", """{ "fingerprint": "not base64!" }""", "isn't a Chromaprint fingerprint" },
+        { "/v1/lookup", """{ "fingerprint": "AgAAAQE" }""", "algorithm 2" },
+        { "/v1/lookup", """{ "fingerprint": "AQAAAA" }""", "no values" },
+        { "/v1/lookup", """{ "fingerprint_raw": [1, "x"] }""", "32-bit integers" },
+        { "/v1/lookup", """{ "fingerprint_raw": [4294967296] }""", "32-bit integers" },
+        { "/v1/lookup", """{ "fingerprint_raw": [1.5] }""", "32-bit integers" },
+        { "/v1/lookup", """{ "fingerprint_raw": [1], "duration": 0 }""", "duration is the song's length" },
+        { "/v1/lookup", """{ "fingerprint_raw": [1], "duration": "215" }""", "duration is the song's length" },
+        { "/v1/lookup", """{ "fingerprint_raw": [1], "limit": 0 }""", "limit is a whole number from 1 to 25" },
+        { "/v1/lookup", """{ "fingerprint_raw": [1], "limit": 2.5 }""", "limit is a whole number" },
+        { "/v1/lookup", """{ "fingerprint_raw": [1], "releases": 101 }""", "releases is a whole number from 0 to 100" },
+        { "/v1/lookup", """{ "fingerprint_raw": [1], "genres": "yes" }""", "genres is true or false" },
+        { "/v1/search", "{}", "give a title or an album" },
+        { "/v1/search", """{ "artist": "Ada Band" }""", "give a title or an album" },
+        { "/v1/search", """{ "title": "  " }""", "give a title or an album" },
+        { "/v1/search", """{ "title": 5 }""", "title is a string" },
+        { "/v1/search", "{ \"album\": \"" + new string('a', 1001) + "\" }", "album is at most 1000 characters" },
+        { "/v1/search", """{ "title": "Song One", "duration": -3 }""", "duration is the song's length" },
+    };
+
+    [Theory]
+    [MemberData(nameof(BadRequests))]
+    public async Task A_request_that_cant_be_answered_says_why(string path, string body, string reason)
+    {
+        var (state, close) = BothBuilt();
+        try
+        {
+            var http = await StartAsync(state);
+            var (code, json, _) = await SendAsync(http, HttpMethod.Post, path, body);
+            Assert.Equal(HttpStatusCode.BadRequest, code);
+            Assert.Contains(reason, json.GetProperty("error").GetString());
+        }
+        finally
+        {
+            close();
         }
     }
 

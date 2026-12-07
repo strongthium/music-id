@@ -96,7 +96,7 @@ internal static class ApiServer
                     return;
                 case "/v1/lookup" or "/v1/search":
                     if (!Allowed(context, "POST")) await NotAllowedAsync(context, "POST");
-                    else await AnswerAsync(context, state);
+                    else await AnswerAsync(context, state, lookup: path == "/v1/lookup");
                     return;
             }
             foreach (var prefix in (string[])["/v1/recording/", "/v1/release/"])
@@ -119,13 +119,85 @@ internal static class ApiServer
         }
     }
 
-    /// <summary>A lookup or search, once the data is ready. Until the first build has finished, it's 503 with the
-    /// build's progress.</summary>
-    private static Task AnswerAsync(HttpContext context, ServerState state)
+    /// <summary>
+    /// A lookup, once the whole first build is ready, or a search, once the MusicBrainz data is built (as the recording
+    /// and release answers are); until then it's 503 with the build's progress. The request is read after that, so a
+    /// client waiting for the data learns about it first.
+    /// </summary>
+    private static async Task AnswerAsync(HttpContext context, ServerState state, bool lookup)
     {
         var data = state.Data;
-        if (!data.Ready) return NotReadyAsync(context, data);
-        return WriteAsync(context, StatusCodes.Status501NotImplemented, new Api.Failure("this version of music-id can't answer that yet"));
+        if (lookup ? !data.Ready : state.MusicBrainz is null)
+        {
+            await NotReadyAsync(context, data);
+            return;
+        }
+
+        JsonElement body;
+        try
+        {
+            using var document = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted);
+            body = document.RootElement.Clone();
+        }
+        catch (JsonException exception)
+        {
+            await WriteAsync(context, StatusCodes.Status400BadRequest, new Api.Failure($"the request isn't JSON: {exception.Message}"));
+            return;
+        }
+        if (body.ValueKind != JsonValueKind.Object)
+        {
+            await WriteAsync(context, StatusCodes.Status400BadRequest, new Api.Failure("the request is a JSON object, such as {\"title\": \"...\"}"));
+            return;
+        }
+
+        Lookups.LookupRequest? lookupRequest = null;
+        Lookups.SearchRequest? searchRequest = null;
+        if ((lookup ? Lookups.ReadLookup(body, out lookupRequest) : Lookups.ReadSearch(body, out searchRequest)) is { } problem)
+        {
+            await WriteAsync(context, StatusCodes.Status400BadRequest, new Api.Failure(problem));
+            return;
+        }
+
+        var store = Acquire(() => state.MusicBrainz, store => store.TryAcquire());
+        if (store is null)
+        {
+            await NotReadyAsync(context, state.Data);
+            return;
+        }
+        try
+        {
+            if (!lookup)
+            {
+                await WriteAsync(context, StatusCodes.Status200OK, Lookups.Search(store, searchRequest!));
+                return;
+            }
+            var acoustId = Acquire(() => state.AcoustId, index => index.TryAcquire());
+            if (acoustId is null)
+            {
+                await NotReadyAsync(context, state.Data);
+                return;
+            }
+            try
+            {
+                await WriteAsync(context, StatusCodes.Status200OK, Lookups.Lookup(acoustId, store, lookupRequest!));
+            }
+            finally
+            {
+                acoustId.Release();
+            }
+        }
+        finally
+        {
+            store.Release();
+        }
+    }
+
+    /// <summary>Takes a reference to the data in use; when it was replaced just then, to the one that replaced it.</summary>
+    private static T? Acquire<T>(Func<T?> current, Func<T, bool> tryAcquire) where T : class
+    {
+        for (var tries = 0; tries < 2; tries++)
+            if (current() is { } value && tryAcquire(value)) return value;
+        return null;
     }
 
     private static Task NotReadyAsync(HttpContext context, DataStatus data)

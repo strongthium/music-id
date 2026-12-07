@@ -137,13 +137,18 @@ Measured on the export `20261205-002220`, on an 8-core, 16-thread PC with 64 GB 
 | Releases | 5,986,825 |
 | Tracks | 59,422,336 |
 | Artists | 3,061,239 |
-| Files built | 7.7 GB |
-| Time | 3.0 minutes, most of it decoding mbdump on all 16 threads |
-| Memory at the peak | 11.1 GB (the working set) |
+| Files built | 9.0 GB, of which the search files 1.3 GB |
+| Time | 3.2 minutes, most of it decoding mbdump on all 16 threads |
+| Memory at the peak | 14.2 GB (the working set, which counts the built files read back for the search files) |
 
 The biggest files are the tracks (1.6 GB), the recordings (1.3 GB), the tracks' MBIDs (0.9 GB), the recordings' MBID
 index with merged MBIDs (0.9 GB) and the strings (0.9 GB, each kept once). The ISRCs (6.7 million) and the artists' sort
 names add under 0.1 GB beside their strings.
+
+The search files key every recording and release by its title, cut to a base key (see the README), and by title and
+artist together: the whole credit and each name in it. Each entry is a 64-bit hash of the key and the item, 12 bytes,
+sorted by hash with the most released recordings first under each: 41.3 million by title (0.5 GB), 55.0 million by
+title and artist (0.66 GB), 6.0 million releases by title and 7.8 million by title and artist (0.17 GB together).
 
 ## AcoustID
 

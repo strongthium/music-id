@@ -126,7 +126,8 @@ public struct GenreLink
 /// <summary>What a MusicBrainz build holds, written last, so a folder without one isn't a finished build.</summary>
 public sealed class Manifest
 {
-    public const int CurrentFormat = 2;
+    // 2: tagging fields (ISRCs, sort names, language, script, disc titles, track MBIDs and artists). 3: the search files.
+    public const int CurrentFormat = 3;
     public const string FileName = "manifest.json";
 
     public int FormatVersion { get; set; } = CurrentFormat;

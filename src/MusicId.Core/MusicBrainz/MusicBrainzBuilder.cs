@@ -489,6 +489,10 @@ public sealed class MusicBrainzBuilder
         Save(folder, "recording-gids.bin", recordingGids);
         Save(folder, "recording-index.bin", MbidIndex(recordingGids, recordingRedirects, recordings));
 
+        // The text search files, from the files just written.
+        Collect();
+        SearchIndexBuilder.Write(folder);
+
         manifest.Recordings = recordings.Count;
         manifest.Releases = releases.Count;
         manifest.Artists = artists.Count;

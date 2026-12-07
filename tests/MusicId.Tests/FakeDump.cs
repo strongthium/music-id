@@ -40,11 +40,12 @@ internal static class FakeDump
         return stream;
     }
 
-    /// <summary>Builds the export into a folder, and opens it.</summary>
-    public static MusicBrainzStore Build(string folder, bool genres = true)
+    /// <summary>Builds the export into a folder, and opens it. <paramref name="change"/> can change the core part's files,
+    /// as for <see cref="Tar"/>.</summary>
+    public static MusicBrainzStore Build(string folder, bool genres = true, Func<string, string, string?>? change = null)
     {
         var builder = new MusicBrainzBuilder();
-        builder.ReadCore(Tar("core"));
+        builder.ReadCore(Tar("core", change));
         if (genres) builder.ReadDerived(Tar("derived"));
         builder.Write(Export, folder);
         return new MusicBrainzStore(folder);

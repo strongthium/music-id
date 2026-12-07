@@ -141,19 +141,22 @@ public sealed class AcoustIdTests
 
     // Made-up AcoustID tracks: 1 and 2 are the same song (2 merged into 1 on day 2), 3 has a link that is disabled on
     // day 3, 4 never has a link, 5 gets its first link on day 3.
-    static readonly Guid Track1 = Guid.Parse("aaaaaaaa-0000-4000-8000-000000000001");
+    internal static readonly Guid Track1 = Guid.Parse("aaaaaaaa-0000-4000-8000-000000000001");
     static readonly Guid Track2 = Guid.Parse("aaaaaaaa-0000-4000-8000-000000000002");
     static readonly Guid Track3 = Guid.Parse("aaaaaaaa-0000-4000-8000-000000000003");
     static readonly Guid Track4 = Guid.Parse("aaaaaaaa-0000-4000-8000-000000000004");
     static readonly Guid Track5 = Guid.Parse("aaaaaaaa-0000-4000-8000-000000000005");
-    static readonly Guid RecordingA = Guid.Parse("bbbbbbbb-0000-4000-8000-00000000000a");
-    static readonly Guid RecordingB = Guid.Parse("bbbbbbbb-0000-4000-8000-00000000000b");
+    internal static readonly Guid RecordingA = Guid.Parse("bbbbbbbb-0000-4000-8000-00000000000a");
+    internal static readonly Guid RecordingB = Guid.Parse("bbbbbbbb-0000-4000-8000-00000000000b");
     static readonly Guid RecordingC = Guid.Parse("bbbbbbbb-0000-4000-8000-00000000000c");
     static readonly Guid RecordingE = Guid.Parse("bbbbbbbb-0000-4000-8000-00000000000e");
     static readonly DateOnly Day1 = new(2011, 8, 19);
 
-    static void WriteDays(string downloads, int days)
+    /// <summary>Writes the made-up days. <paramref name="recordings"/> can put other MBIDs in the place of the made-up
+    /// recordings, such as ones in the made-up MusicBrainz export.</summary>
+    internal static void WriteDays(string downloads, int days, IReadOnlyDictionary<Guid, Guid>? recordings = null)
     {
+        Guid Recording(Guid made) => recordings is not null && recordings.TryGetValue(made, out var other) ? other : made;
         var rows = new Dictionary<(int Day, string Table), List<string>>();
         void Row(int day, string table, string json)
         {
@@ -175,9 +178,9 @@ public sealed class AcoustIdTests
         Row(1, "track_fingerprint", "{\"track_id\":2,\"fingerprint_id\":11,\"submission_count\":1,\"created\":\"2011-08-19T10:00:00+00:00\"}");
         Row(1, "track_fingerprint", "{\"track_id\":3,\"fingerprint_id\":12,\"submission_count\":2,\"created\":\"2011-08-19T10:00:00+00:00\"}");
         Row(1, "track_fingerprint", "{\"track_id\":4,\"fingerprint_id\":13,\"submission_count\":1,\"created\":\"2011-08-19T10:00:00+00:00\"}");
-        Row(1, "track_mbid", $"{{\"track_id\":1,\"mbid\":\"{RecordingA}\",\"submission_count\":3,\"created\":\"2011-08-19T10:00:00+00:00\"}}");
-        Row(1, "track_mbid", $"{{\"track_id\":2,\"mbid\":\"{RecordingB}\",\"submission_count\":1,\"created\":\"2011-08-19T10:00:00+00:00\"}}");
-        Row(1, "track_mbid", $"{{\"track_id\":3,\"mbid\":\"{RecordingC}\",\"submission_count\":2,\"created\":\"2011-08-19T10:00:00+00:00\"}}");
+        Row(1, "track_mbid", $"{{\"track_id\":1,\"mbid\":\"{Recording(RecordingA)}\",\"submission_count\":3,\"created\":\"2011-08-19T10:00:00+00:00\"}}");
+        Row(1, "track_mbid", $"{{\"track_id\":2,\"mbid\":\"{Recording(RecordingB)}\",\"submission_count\":1,\"created\":\"2011-08-19T10:00:00+00:00\"}}");
+        Row(1, "track_mbid", $"{{\"track_id\":3,\"mbid\":\"{Recording(RecordingC)}\",\"submission_count\":2,\"created\":\"2011-08-19T10:00:00+00:00\"}}");
 
         // Day 2: track 2 is merged into 1, and 5 gets a fingerprint.
         Row(2, "track", $"{{\"id\":2,\"gid\":\"{Track2}\",\"new_id\":1,\"created\":\"2011-08-19T10:00:00+00:00\"}}");
@@ -185,8 +188,8 @@ public sealed class AcoustIdTests
         Row(2, "track_fingerprint", "{\"track_id\":5,\"fingerprint_id\":14,\"submission_count\":1,\"created\":\"2011-08-20T10:00:00+00:00\"}");
 
         // Day 3: track 3's link is disabled, and 5 gets its first.
-        Row(3, "track_mbid", $"{{\"track_id\":3,\"mbid\":\"{RecordingC}\",\"submission_count\":2,\"disabled\":true,\"created\":\"2011-08-19T10:00:00+00:00\",\"updated\":\"2011-08-21T10:00:00+00:00\"}}");
-        Row(3, "track_mbid", $"{{\"track_id\":5,\"mbid\":\"{RecordingE}\",\"submission_count\":1,\"created\":\"2011-08-21T10:00:00+00:00\"}}");
+        Row(3, "track_mbid", $"{{\"track_id\":3,\"mbid\":\"{Recording(RecordingC)}\",\"submission_count\":2,\"disabled\":true,\"created\":\"2011-08-19T10:00:00+00:00\",\"updated\":\"2011-08-21T10:00:00+00:00\"}}");
+        Row(3, "track_mbid", $"{{\"track_id\":5,\"mbid\":\"{Recording(RecordingE)}\",\"submission_count\":1,\"created\":\"2011-08-21T10:00:00+00:00\"}}");
 
         for (int day = 1; day <= days; day++)
         {
@@ -390,7 +393,7 @@ public sealed class AcoustIdTests
     }
 
     /// <summary>The fingerprint with a bit wrong in about one value in three.</summary>
-    static uint[] Noisy(uint[] values, int seed)
+    internal static uint[] Noisy(uint[] values, int seed)
     {
         var random = new Random(seed);
         return values.Select(v => random.Next(3) == 0 ? v ^ (1u << random.Next(32)) : v).ToArray();

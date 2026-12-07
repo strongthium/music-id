@@ -11,8 +11,8 @@
 A free, open-source server that identifies songs from their acoustic fingerprint (Chromaprint, `fpcalc`) or their
 artist, title and album, with MusicBrainz and AcoustID data kept on your own machine. It is being built. What works
 today: **music-id-fetch**, which downloads the data the server uses, and **music-id**, the server itself, which runs,
-installs itself as a service, builds its MusicBrainz and AcoustID data and answers recordings and releases by MBID.
-It doesn't answer fingerprint lookups and searches yet.
+installs itself as a service, builds its MusicBrainz and AcoustID data, and answers fingerprint lookups, searches by
+artist, title and album, and recordings and releases by MBID.
 
 ## music-id, the server
 
@@ -33,7 +33,7 @@ It builds its data from the downloaded MusicBrainz and AcoustID files: from musi
 `--downloads`, or from the data folder's own. A newer MusicBrainz export in that folder is built as soon as it's there,
 beside the data in use, which it replaces once it's finished; a build that fails or is stopped leaves the data in use as
 it was. Until the whole first build has finished, `GET /v1/status` answers with `"ready": false` and how far the build
-has got, and the lookups answer `503` with the reason.
+has got, and fingerprint lookups answer `503` with the reason.
 
 ```json
 {
@@ -87,6 +87,60 @@ the recording's.
 ```
 
 (Made-up data.) An MBID it doesn't have is `404`.
+
+### Lookups and searches
+
+`POST /v1/lookup` finds a song by its fingerprint, and `POST /v1/search` by its names. Both answer with the same
+recording and release objects:
+
+```json
+{ "fingerprint": "AQADtEmUaEkSRZEGAAAAAA…", "duration": 215, "limit": 5 }
+```
+
+```json
+{ "artist": "Ada Band", "title": "Song One", "album": "First Album", "duration": 215 }
+```
+
+```json
+{
+  "results": [
+    {
+      "score": 0.9731,
+      "by": "fingerprint",
+      "acoustid": "aaaaaaaa-0000-4000-8000-000000000001",
+      "recording": { "mbid": "11111111-0000-4000-8000-000000005000", "title": "Song One", "length": 215000, "artists": [ … ], "genres": [ … ], "isrcs": [ … ] },
+      "releases": [ { "mbid": "22222222-0000-4000-8000-000000000100", "title": "First Album", "medium": { … }, "track": { … }, … } ]
+    }
+  ],
+  "licenses": { "musicbrainz": "CC0-1.0", "genres": "CC-BY-NC-SA-3.0", "acoustid": "CC-BY-SA-3.0" }
+}
+```
+
+(Made-up data.)
+
+| Field | In | |
+|---|---|---|
+| `fingerprint` | lookup | Chromaprint's compressed fingerprint, exactly as `fpcalc` prints it (its default algorithm, as AcoustID uses) |
+| `fingerprint_raw` | lookup | instead of `fingerprint`: the fingerprint's values, as 32-bit integers |
+| `artist`, `title`, `album` | search | any of them, but a title or an album |
+| `duration` | both | the song's length in seconds; left out when it isn't known |
+| `limit` | both | how many results, 1 to 25; 5 by default |
+| `releases` | both | how many releases each recording lists, 0 to 100; 10 by default |
+| `genres` | both | `false` leaves genres out (and their license) |
+
+- **A lookup** matches the fingerprint the way AcoustID does: the stored fingerprints sharing the most of its index
+  terms, those whose song is within 7 seconds of `duration`, each scored from 0 to 1 and kept when it scores above 0.4.
+  Each AcoustID found, best first, gives the MusicBrainz recordings it links to, the most often submitted first; every
+  result names its AcoustID. A recording comes once, from its best AcoustID.
+- **A search** compares names as a person would: case, accents, punctuation and "the" don't count, and what's in
+  brackets or after a dash ("(Remastered 2011)", "- Radio Edit") may be there or not. Each recording found is scored
+  on its title, artist, album and length, over what was asked; results score 0.6 or more, best first, then the most
+  released. Recordings of the same title by the same artist (a song and its live versions, say) can score the same. The
+  release that matches the album asked for comes first among a recording's releases. A search by album without a
+  title answers with releases, each with its whole track list and no recording.
+- `by` says which it was: `fingerprint` or `text`.
+- A request that can't be answered is `400`, saying why. Searches answer as soon as the MusicBrainz data is built;
+  lookups once AcoustID's is too, and `503` until then.
 
 ### Settings
 
@@ -208,7 +262,7 @@ What's in the files, and how they're laid out, is written down in [docs/data-not
 - music-id: x64 Linux or Windows, with the [ASP.NET Core Runtime 10](https://dotnet.microsoft.com/download/dotnet/10.0)
   or a later one, and on Linux OpenSSL 3. It needs the ASP.NET Core Runtime rather than the plain .NET one because its
   web server, Kestrel, comes with it: that way the program brings no packages of its own, and is 0.4 MB.
-  Building the MusicBrainz data takes about 11 GB of memory for about 3 minutes on an 8-core PC, and 7.7 GB of disk for
+  Building the MusicBrainz data takes about 14 GB of memory for about 3 minutes on an 8-core PC, and 9 GB of disk for
   the data built (twice that while a new export is built beside the one in use), besides the downloads.
   Replaying all of AcoustID (5,588 days, 408 GB of files) is expected to take about an hour on the same PC, and about
   175 GB of disk (about 200 GB at the peak, while the index is built), besides the downloads; measured so far on its

@@ -86,6 +86,10 @@ public sealed class MusicBrainzStore : IDisposable
     private readonly MappedArray<CreditNameRecord> creditNames;
     private readonly MappedArray<Gid> artistGids;
     private readonly MappedArray<uint> artistSorts;
+    private readonly MappedArray<SearchEntry> searchTitles;
+    private readonly MappedArray<SearchEntry> searchTitleArtists;
+    private readonly MappedArray<SearchEntry> searchAlbums;
+    private readonly MappedArray<SearchEntry> searchAlbumArtists;
     private readonly List<IDisposable> files = [];
 
     public MusicBrainzStore(string folder)
@@ -118,6 +122,10 @@ public sealed class MusicBrainzStore : IDisposable
             creditNames = Open<CreditNameRecord>("credit-names.bin");
             artistGids = Open<Gid>("artist-gids.bin");
             artistSorts = Open<uint>("artist-sorts.bin");
+            searchTitles = Open<SearchEntry>(SearchFiles.Titles);
+            searchTitleArtists = Open<SearchEntry>(SearchFiles.TitleArtists);
+            searchAlbums = Open<SearchEntry>(SearchFiles.Albums);
+            searchAlbumArtists = Open<SearchEntry>(SearchFiles.AlbumArtists);
         }
         catch
         {
@@ -212,6 +220,40 @@ public sealed class MusicBrainzStore : IDisposable
             else high = mid - 1;
         }
         return -1;
+    }
+
+    // ---- Text search ----
+
+    /// <summary>Recordings whose title has this base key (its hash), the most released first.</summary>
+    public ReadOnlySpan<SearchEntry> RecordingsTitled(ulong title) => Entries(searchTitles, title);
+
+    /// <summary>Recordings by title and artist key together (<see cref="TextKey.Hash(ulong, ulong)"/>).</summary>
+    public ReadOnlySpan<SearchEntry> RecordingsTitledBy(ulong title, ulong artist) => Entries(searchTitleArtists, TextKey.Hash(title, artist));
+
+    /// <summary>Releases whose title has this base key.</summary>
+    public ReadOnlySpan<SearchEntry> ReleasesTitled(ulong title) => Entries(searchAlbums, title);
+
+    /// <summary>Releases by title and artist key together.</summary>
+    public ReadOnlySpan<SearchEntry> ReleasesTitledBy(ulong title, ulong artist) => Entries(searchAlbumArtists, TextKey.Hash(title, artist));
+
+    private static ReadOnlySpan<SearchEntry> Entries(MappedArray<SearchEntry> file, ulong key)
+    {
+        long low = 0, high = file.Length;
+        while (low < high)
+        {
+            var mid = low + ((high - low) >> 1);
+            if (file[mid].Key < key) low = mid + 1;
+            else high = mid;
+        }
+        var start = low;
+        high = file.Length;
+        while (low < high)
+        {
+            var mid = low + ((high - low) >> 1);
+            if (file[mid].Key <= key) low = mid + 1;
+            else high = mid;
+        }
+        return low == start ? [] : file.Slice(start, (int)Math.Min(low - start, int.MaxValue));
     }
 
     // ---- Reading records ----
