@@ -87,7 +87,7 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
             try
             {
                 SwapAcoustId(new AcoustIdStore(index, AcoustIdFolder.ArchiveFolder(settings.DataFolder)));
-                logger.LogInformation("AcoustID data: through {Through:yyyy-MM-dd}, {Docs:N0} fingerprints of {Tracks:N0} linked AcoustIDs, built {Built:yyyy-MM-dd HH:mm}",
+                logger.LogInformation("AcoustID data: through {Through:yyyy-MM-dd}, {Docs:N0} fingerprints of {Tracks:N0} AcoustIDs, built {Built:yyyy-MM-dd HH:mm}",
                     state.AcoustId!.Manifest.Through, state.AcoustId.Manifest.Docs, state.AcoustId.Manifest.Tracks, state.AcoustId.Manifest.Built.ToLocalTime());
             }
             catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
@@ -283,7 +283,7 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
             var old = state.AcoustId;
             SwapAcoustId(store);
             lastRefresh = new RefreshOutcome(DateTimeOffset.UtcNow, true, $"Replayed AcoustID through {store.Manifest.Through:yyyy-MM-dd} in {(DateTimeOffset.UtcNow - started).TotalMinutes:0.0} minutes.");
-            logger.LogInformation("Replayed AcoustID through {Through:yyyy-MM-dd} in {Minutes:0.0} minutes: {Docs:N0} fingerprints of {Tracks:N0} linked AcoustIDs indexed, of {All:N0} kept",
+            logger.LogInformation("Replayed AcoustID through {Through:yyyy-MM-dd} in {Minutes:0.0} minutes: {Docs:N0} fingerprints of {Tracks:N0} AcoustIDs indexed, of {All:N0} kept",
                 store.Manifest.Through, (DateTimeOffset.UtcNow - started).TotalMinutes, store.Manifest.Docs, store.Manifest.Tracks, store.Manifest.Fingerprints);
             if (old is not null) _ = RemoveIndexWhenClosedAsync(old);
             return true;

@@ -261,8 +261,9 @@ surviving track when the index is built.
 ### What this means for building
 
 - A fingerprint's track comes from `track_fingerprint`, not from the fingerprint record, and links are often added
-  years later to old tracks (4,406 rows on the sample day). So music-id keeps every fingerprint, and indexes only those
-  of AcoustIDs that link to MusicBrainz. A link added later finds its fingerprints still there.
+  years later to old tracks (4,406 rows on the sample day). So music-id keeps and indexes every fingerprint, under the
+  AcoustID it ends up on after merges: a lookup finds the AcoustID even before it links to MusicBrainz, and a link
+  added later only changes what the AcoustID answers with.
 - Merges and disabled links are applied when the index is built, from the newest row of each key, so a day's files can
   be applied again (after a stop) with the same result.
 
@@ -277,8 +278,9 @@ but older versions of rows, the JSON text and parts of a second:
 - `acoustid/archive/`: every fingerprint's values, in about 14 bits a value instead of 32. Each is decoded again and
   compared value by value before it's written, and a mismatch stops the build. The codec's probability table was
   measured once on 43,785 fingerprints of 2011, 2016 and 2026, and ships in the program;
-- `acoustid/index/`: the fingerprints of AcoustIDs with at least one enabled link (after merges), with each one's
-  query terms (as AcoustID takes them) in Elias-Fano lists, and the AcoustIDs and recordings they link to.
+- `acoustid/index/`: every fingerprint, under its AcoustID after merges, with each one's query terms (as AcoustID
+  takes them) in Elias-Fano lists, and the recordings each AcoustID links to (none for about 60% of fingerprints).
+  Index format 2; format 1 held only the fingerprints of linked AcoustIDs, and is built again.
 
 The replay saves its progress after each batch of about 4 GB of files and continues from there after a stop. The index
 is built again after each replay, beside the one in use.
@@ -288,7 +290,8 @@ terms, songs within 7 seconds of the asked duration, the same score (best alignm
 the overlap, scaled down for fingerprints with few distinct values), above 0.4. It's written in C# from the behaviour of
 AcoustID's PostgreSQL functions, including their quirks.
 
-Measured on AcoustID's first 7 days (2011-08-19 to 2011-08-25, 9.9 GB, the heaviest), on the same 16-thread PC:
+Measured on AcoustID's first 7 days (2011-08-19 to 2011-08-25, 9.9 GB, the heaviest), on the same 16-thread PC, with
+index format 1 (linked AcoustIDs only):
 
 | | |
 |---|---|

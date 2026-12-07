@@ -131,7 +131,8 @@ recording and release objects:
 - **A lookup** matches the fingerprint the way AcoustID does: the stored fingerprints sharing the most of its index
   terms, those whose song is within 7 seconds of `duration`, each scored from 0 to 1 and kept when it scores above 0.4.
   Each AcoustID found, best first, gives the MusicBrainz recordings it links to, the most often submitted first; every
-  result names its AcoustID. A recording comes once, from its best AcoustID.
+  result names its AcoustID. A recording comes once, from its best AcoustID. An AcoustID with no recording in
+  MusicBrainz (no link yet, or only disabled ones) still answers: its `acoustid` and score, with no `recording`.
 - **A search** compares names as a person would: case, accents, punctuation and "the" don't count, and what's in
   brackets or after a dash ("(Remastered 2011)", "- Radio Edit") may be there or not. Each recording found is scored
   on its title, artist, album and length, over what was asked; results score 0.6 or more, best first, then the most
@@ -272,8 +273,8 @@ music-id isn't made by, or connected with, the MetaBrainz Foundation or AcoustID
 
 AcoustID's days are replayed as they're downloaded, in order, into music-id's own tables: every fingerprint, track and
 link AcoustID has published, with merges and disabled links, kept in about 14 bits a value instead of 32 and checked as
-it's written. Fingerprints of AcoustIDs that link to MusicBrainz are indexed for lookups, matched and scored as AcoustID
-does; the rest are kept, so a link added later finds them. A replay that's stopped continues where it stopped.
+it's written. Every fingerprint is indexed for lookups, under its AcoustID, matched and scored as AcoustID does, whether
+or not its AcoustID links to MusicBrainz yet. A replay that's stopped continues where it stopped.
 
 What's in the files, and how they're laid out, is written down in [docs/data-notes.md](docs/data-notes.md).
 

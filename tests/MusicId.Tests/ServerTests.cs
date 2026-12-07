@@ -171,12 +171,23 @@ public sealed class ServerTests : IAsyncLifetime
             Assert.Equal(0, (await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint, duration = 400 }))).Json.GetProperty("results").GetArrayLength());
             Assert.Equal(2, (await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint }))).Json.GetProperty("results").GetArrayLength());
 
-            // A song that isn't there, and one whose AcoustID lost its link.
-            foreach (var other in new[] { AcoustIdTests.Song(600, 900), AcoustIdTests.Song(300, 900) })
+            // A song that isn't there.
+            var (nothingCode, nothing, _) = await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint = AcoustId.Chromaprint.Encode(AcoustIdTests.Song(600, 900)) }));
+            Assert.Equal(HttpStatusCode.OK, nothingCode);
+            Assert.Equal(0, nothing.GetProperty("results").GetArrayLength());
+
+            // AcoustIDs with no recording in MusicBrainz, one whose link was disabled and one that never had a link:
+            // the AcoustID alone.
+            foreach (var (unlinked, track) in new[] { (AcoustIdTests.Song(300, 900), AcoustIdTests.Track3), (AcoustIdTests.Song(400, 900), AcoustIdTests.Track4) })
             {
-                var (nothingCode, nothing, _) = await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint = AcoustId.Chromaprint.Encode(other) }));
-                Assert.Equal(HttpStatusCode.OK, nothingCode);
-                Assert.Equal(0, nothing.GetProperty("results").GetArrayLength());
+                var (aloneCode, alone, _) = await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint = AcoustId.Chromaprint.Encode(unlinked) }));
+                Assert.Equal(HttpStatusCode.OK, aloneCode);
+                var result = Assert.Single(alone.GetProperty("results").EnumerateArray());
+                Assert.Equal(track.ToString(), result.GetProperty("acoustid").GetString());
+                Assert.Equal(1.0, result.GetProperty("score").GetDouble());
+                Assert.False(result.TryGetProperty("recording", out _));
+                Assert.Equal(0, result.GetProperty("releases").GetArrayLength());
+                Assert.Equal("CC-BY-SA-3.0", alone.GetProperty("licenses").GetProperty("acoustid").GetString());
             }
         }
         finally

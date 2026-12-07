@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 
@@ -19,14 +20,14 @@ public sealed record AcoustIdManifest(
     long AllLinks,
     long DisabledLinks)
 {
-    public const int CurrentFormat = 1;
+    public const int CurrentFormat = 2;
     public const string FileName = "manifest.json";
 }
 
 /// <summary>
-/// Builds the index the server searches, from the replay's tables: every fingerprint whose AcoustID (after merges)
-/// has at least one enabled link to a MusicBrainz recording. The rest stay in the archive, unindexed, until a link
-/// makes them count.
+/// Builds the index the server searches, from the replay's tables: every fingerprint, under its AcoustID (after
+/// merges), with the MusicBrainz recordings each AcoustID links to. An AcoustID without links is indexed too, so that a
+/// lookup still finds it.
 /// </summary>
 /// <remarks>
 /// Files:
@@ -84,30 +85,9 @@ internal static class IndexBuilder
         var linkSpan = CollectionsMarshal.AsSpan(enabled);
         linkSpan.Sort((a, b) => a.Root != b.Root ? a.Root.CompareTo(b.Root) : a.Hi != b.Hi ? a.Hi.CompareTo(b.Hi) : a.Lo.CompareTo(b.Lo));
 
-        var trackIndex = new int[trackCount];
-        Array.Fill(trackIndex, -1);
-        var indexTracks = new List<IndexTrack>();
-        var indexLinks = new List<IndexLink>();
-        for (int i = 0; i < linkSpan.Length;)
-        {
-            int r = linkSpan[i].Root;
-            trackIndex[r] = indexTracks.Count;
-            var first = (uint)indexLinks.Count;
-            while (i < linkSpan.Length && linkSpan[i].Root == r)
-            {
-                var (_, hi, lo, count) = linkSpan[i];
-                long sum = 0;
-                for (; i < linkSpan.Length && linkSpan[i].Root == r && linkSpan[i].Hi == hi && linkSpan[i].Lo == lo; i++) sum += linkSpan[i].Count;
-                indexLinks.Add(new IndexLink { Mbid = new(hi, lo), SubmissionCount = (int)Math.Min(sum, int.MaxValue) });
-            }
-            indexTracks.Add(new IndexTrack { Gid = tracks[r].Gid, Id = r, FirstLink = first, LinkCount = (int)(indexLinks.Count - first) });
-        }
-        enabled = null!;
-        Save(Path.Combine(output, "tracks.bin"), CollectionsMarshal.AsSpan(indexTracks));
-        Save(Path.Combine(output, "links.bin"), CollectionsMarshal.AsSpan(indexLinks));
-
-        // The fingerprints of those tracks, in track order.
-        progress?.Invoke(0.05, "Choosing the fingerprints of linked AcoustIDs…");
+        // Every fingerprint, under the track it was merged into, in track order: whether or not the track links to
+        // MusicBrainz, so that a lookup still finds its AcoustID.
+        progress?.Invoke(0.05, "Choosing the fingerprints…");
         long fingerprintCount = 0;
         var keys = new List<long>();
         for (long id = 1; id < fingerprints.Capacity; id++)
@@ -117,17 +97,41 @@ internal static class IndexBuilder
             fingerprintCount++;
             if (state.Track <= 0 || state.Track >= trackCount) continue;
             int r = root[state.Track];
-            if (r < 0 || trackIndex[r] < 0) continue;
-            keys.Add(((long)trackIndex[r] << 32) | id);
+            if (r >= 0) keys.Add(((long)r << 32) | id);
         }
         CollectionsMarshal.AsSpan(keys).Sort();
         if (keys.Count >= 1 << (48 - KeyBits)) throw new InvalidDataException("Too many fingerprints to index.");
+
+        // The tracks with fingerprints or links, in track order, each with its links combined.
+        var trackIndex = new int[trackCount];
+        Array.Fill(trackIndex, -1);
+        var indexTracks = new List<IndexTrack>();
+        var indexLinks = new List<IndexLink>();
+        for (int i = 0, k = 0; i < linkSpan.Length || k < keys.Count;)
+        {
+            int r = Math.Min(i < linkSpan.Length ? linkSpan[i].Root : int.MaxValue, k < keys.Count ? (int)(keys[k] >> 32) : int.MaxValue);
+            trackIndex[r] = indexTracks.Count;
+            var first = (uint)indexLinks.Count;
+            while (i < linkSpan.Length && linkSpan[i].Root == r)
+            {
+                var (_, hi, lo, count) = linkSpan[i];
+                long sum = 0;
+                for (; i < linkSpan.Length && linkSpan[i].Root == r && linkSpan[i].Hi == hi && linkSpan[i].Lo == lo; i++) sum += linkSpan[i].Count;
+                indexLinks.Add(new IndexLink { Mbid = new(hi, lo), SubmissionCount = (int)Math.Min(sum, int.MaxValue) });
+            }
+            while (k < keys.Count && (int)(keys[k] >> 32) == r) k++;
+            indexTracks.Add(new IndexTrack { Gid = tracks[r].Gid, Id = r, FirstLink = first, LinkCount = (int)(indexLinks.Count - first) });
+        }
+        enabled = null!;
+        Save(Path.Combine(output, "tracks.bin"), CollectionsMarshal.AsSpan(indexTracks));
+        Save(Path.Combine(output, "links.bin"), CollectionsMarshal.AsSpan(indexLinks));
+
         var docs = new DocRecord[keys.Count];
         for (int d = 0; d < docs.Length; d++)
         {
             int id = (int)(keys[d] & 0xFFFFFFFF);
             ref var state = ref fingerprints[id];
-            docs[d] = new DocRecord { Location = state.Location, FingerprintId = id, Track = (int)(keys[d] >> 32), Length = state.Length, Count = state.Count };
+            docs[d] = new DocRecord { Location = state.Location, FingerprintId = id, Track = trackIndex[(int)(keys[d] >> 32)], Length = state.Length, Count = state.Count };
         }
         keys = null!;
         Save(Path.Combine(output, "docs.bin"), docs);
@@ -150,9 +154,16 @@ internal static class IndexBuilder
         {
             for (int b = 0; b < Buckets; b++) bucketFiles[b] = new FileStream(Path.Combine(temp, $"{b:D3}.bin"), FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1 << 16);
 
-            // Each doc's terms, sorted into buckets by their top bits. Chunks are worked on in parallel and written in
-            // order, so each bucket's docs stay in order.
-            using (var archive = new ArchiveReader(replay.ArchiveFolder, replay.Codec))
+            // Each doc's terms, sorted into buckets by their top bits. The docs are read in the order they're kept in the
+            // archive, in large pieces, so that a hard disk reads it from start to end rather than seeking for each one;
+            // EncodeBucket puts each term's docs back in order.
+            var order = new int[docs.Length];
+            {
+                var locations = new ulong[docs.Length];
+                for (int d = 0; d < docs.Length; d++) (order[d], locations[d]) = (d, docs[d].Location);
+                Array.Sort(locations, order);
+            }
+            using (var archive = new ArchiveFiles(replay.ArchiveFolder, replay.Codec))
             {
                 int chunks = (docs.Length + ChunkDocs - 1) / ChunkDocs, wave = Environment.ProcessorCount;
                 for (int first = 0; first < chunks; first += wave)
@@ -164,14 +175,16 @@ internal static class IndexBuilder
                     {
                         var perBucket = new List<ulong>[Buckets];
                         for (int b = 0; b < Buckets; b++) perBucket[b] = new List<ulong>(ChunkDocs / 2);
+                        var window = archive.NewWindow();
                         var values = new uint[4096];
                         Span<uint> terms = stackalloc uint[Matching.QueryLength];
                         int start = (first + c) * ChunkDocs, end = Math.Min(docs.Length, start + ChunkDocs);
-                        for (int d = start; d < end; d++)
+                        for (int p = start; p < end; p++)
                         {
+                            int d = order[p];
                             if (values.Length < docs[d].Count) values = new uint[docs[d].Count];
                             var span = values.AsSpan(0, docs[d].Count);
-                            archive.Read(docs[d].Location, span);
+                            window.Read(docs[d].Location, span);
                             int n = Matching.ExtractQuery(span, terms);
                             for (int i = 0; i < n; i++)
                             {
@@ -257,7 +270,7 @@ internal static class IndexBuilder
         file.ReadExactly(raw);
         int entries = raw.Length / 6;
 
-        // Counting sort by key keeps each key's docs in order.
+        // Counting sort by key, then each key's docs in order (they were read in archive order).
         const int keys = 1 << KeyBits;
         var start = new int[keys + 1];
         for (int i = 0; i < entries; i++) start[Key(raw, i) + 1]++;
@@ -270,6 +283,8 @@ internal static class IndexBuilder
             ulong value = raw[at] | ((ulong)raw[at + 1] << 8) | ((ulong)raw[at + 2] << 16) | ((ulong)raw[at + 3] << 24) | ((ulong)raw[at + 4] << 32) | ((ulong)raw[at + 5] << 40);
             sorted[next[(int)(value & (keys - 1))]++] = (int)(value >> KeyBits);
         }
+        for (int k = 0; k < keys; k++)
+            if (start[k + 1] - start[k] > 1) sorted.AsSpan(start[k], start[k + 1] - start[k]).Sort();
 
         const int blockTerms = 1 << BlockBits;
         var bits = new BitWriter();
@@ -300,6 +315,8 @@ internal static class IndexBuilder
     static void Save<T>(string path, ReadOnlySpan<T> records) where T : unmanaged
     {
         using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20);
-        file.Write(MemoryMarshal.AsBytes(records));
+        // In pieces: every fingerprint's doc record is more than 2 GB, past what one span of bytes can hold.
+        int piece = (1 << 30) / Unsafe.SizeOf<T>();
+        for (int at = 0; at < records.Length; at += piece) file.Write(MemoryMarshal.AsBytes(records.Slice(at, Math.Min(piece, records.Length - at))));
     }
 }

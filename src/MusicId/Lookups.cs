@@ -118,7 +118,8 @@ internal static class Lookups
     // ---- Answering ----
 
     /// <summary>The recordings a fingerprint matches: each AcoustID found, best first, gives its recordings that are in
-    /// this MusicBrainz build, the most submitted first; a recording comes once, from its best AcoustID.</summary>
+    /// this MusicBrainz build, the most submitted first; a recording comes once, from its best AcoustID. An AcoustID with no
+    /// recording in the build answers alone.</summary>
     public static ResultsAnswer Lookup(AcoustIdStore acoustId, MusicBrainzStore store, LookupRequest request)
     {
         var common = request.Common;
@@ -127,12 +128,23 @@ internal static class Lookups
         foreach (var match in FingerprintMatcher.Match(acoustId, request.Fingerprint, common.Duration))
         {
             var gid = acoustId.AcoustIdOf(match.Track).ToString();
+            var inBuild = false;
             foreach (var (mbid, _) in acoustId.Recordings(match.Track))
             {
                 var recording = store.FindRecording(mbid);
-                if (recording < 0 || !seen.Add(recording)) continue;
+                if (recording < 0) continue;
+                inBuild = true;
+                if (!seen.Add(recording)) continue;
                 results.Add(new Result(Score(match.Score), "fingerprint", gid,
                     Answers.RecordingOf(store, recording, common.Genres), Answers.ReleasesOf(store, recording, common.Genres, common.Releases)));
+                if (results.Count == common.Limit) return new ResultsAnswer(results, Answers.LicensesFor(store, common.Genres, acoustId: true));
+            }
+
+            // An AcoustID with no recording in MusicBrainz (no link, or links to recordings MusicBrainz no longer has)
+            // is still an answer: the AcoustID alone.
+            if (!inBuild)
+            {
+                results.Add(new Result(Score(match.Score), "fingerprint", gid, null, []));
                 if (results.Count == common.Limit) return new ResultsAnswer(results, Answers.LicensesFor(store, common.Genres, acoustId: true));
             }
         }

@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Globalization;
 using System.IO.MemoryMappedFiles;
+using Microsoft.Win32.SafeHandles;
 
 namespace Strongthium.MusicId.AcoustId;
 
@@ -87,6 +88,76 @@ internal sealed class ArchiveWriter : IDisposable
     }
 
     public void Dispose() => Close();
+}
+
+/// <summary>
+/// Reads many fingerprints in the order they're kept, in large pieces: on a hard disk, reading each one by itself
+/// costs a seek. The files are shared; each thread reads through a <see cref="Window"/> of its own.
+/// </summary>
+internal sealed class ArchiveFiles : IDisposable
+{
+    readonly Dictionary<int, (SafeFileHandle Handle, long Length)> segments = [];
+    readonly FingerprintCodec codec;
+
+    public ArchiveFiles(string folder, FingerprintCodec codec)
+    {
+        this.codec = codec;
+        try
+        {
+            foreach (var segment in Archive.Segments(folder))
+            {
+                var handle = File.OpenHandle(Archive.SegmentPath(folder, segment), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.SequentialScan);
+                segments[segment] = (handle, RandomAccess.GetLength(handle));
+            }
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>A reader for one thread, reading <paramref name="bytes"/> at a time.</summary>
+    public Window NewWindow(int bytes = 16 << 20) => new(this, Math.Max(bytes, Archive.MaxSize));
+
+    public void Dispose()
+    {
+        foreach (var s in segments.Values) s.Handle.Dispose();
+        segments.Clear();
+    }
+
+    /// <summary>Holds a piece of one segment, and reads the next piece when a fingerprint is outside it. Fastest when
+    /// asked in archive order.</summary>
+    public sealed class Window(ArchiveFiles files, int bytes)
+    {
+        readonly byte[] buffer = new byte[bytes];
+        int segment = -1;
+        long start;
+        int filled;
+
+        /// <summary>Decodes the fingerprint at <paramref name="location"/> into <paramref name="values"/>.</summary>
+        public void Read(ulong location, Span<uint> values)
+        {
+            var (at, offset, size) = Archive.Split(location);
+            if (at != segment || offset < start || offset + size > start + filled) Fill(at, offset, size);
+            files.codec.Decode(buffer.AsSpan((int)(offset - start), size), values);
+        }
+
+        void Fill(int at, long offset, int size)
+        {
+            if (!files.segments.TryGetValue(at, out var s) || offset + size > s.Length)
+                throw new InvalidDataException("A fingerprint's place in the archive is missing.");
+            int want = (int)Math.Min(buffer.Length, s.Length - offset), got = 0;
+            while (got < want)
+            {
+                int n = RandomAccess.Read(s.Handle, buffer.AsSpan(got, want - got), offset + got);
+                if (n == 0) break;
+                got += n;
+            }
+            if (got < size) throw new InvalidDataException("A fingerprint's place in the archive is missing.");
+            (segment, start, filled) = (at, offset, got);
+        }
+    }
 }
 
 /// <summary>Reads fingerprints from the archive, memory-mapped.</summary>

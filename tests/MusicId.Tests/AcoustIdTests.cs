@@ -143,8 +143,8 @@ public sealed class AcoustIdTests
     // day 3, 4 never has a link, 5 gets its first link on day 3.
     internal static readonly Guid Track1 = Guid.Parse("aaaaaaaa-0000-4000-8000-000000000001");
     static readonly Guid Track2 = Guid.Parse("aaaaaaaa-0000-4000-8000-000000000002");
-    static readonly Guid Track3 = Guid.Parse("aaaaaaaa-0000-4000-8000-000000000003");
-    static readonly Guid Track4 = Guid.Parse("aaaaaaaa-0000-4000-8000-000000000004");
+    internal static readonly Guid Track3 = Guid.Parse("aaaaaaaa-0000-4000-8000-000000000003");
+    internal static readonly Guid Track4 = Guid.Parse("aaaaaaaa-0000-4000-8000-000000000004");
     static readonly Guid Track5 = Guid.Parse("aaaaaaaa-0000-4000-8000-000000000005");
     internal static readonly Guid RecordingA = Guid.Parse("bbbbbbbb-0000-4000-8000-00000000000a");
     internal static readonly Guid RecordingB = Guid.Parse("bbbbbbbb-0000-4000-8000-00000000000b");
@@ -207,7 +207,7 @@ public sealed class AcoustIdTests
     }
 
     [Fact]
-    public void Replays_the_days_and_finds_linked_fingerprints()
+    public void Replays_the_days_and_finds_every_fingerprint()
     {
         using var work = new WorkFolder();
         var downloads = Path.Combine(work.Path, "downloads");
@@ -226,8 +226,8 @@ public sealed class AcoustIdTests
         Assert.Equal(1, manifest.MergedTracks);
         Assert.Equal(4, manifest.AllLinks);      // the disabled one is kept in the tables
         Assert.Equal(1, manifest.DisabledLinks);
-        Assert.Equal(2, manifest.Tracks);        // 1 (with 2 merged in) and 5
-        Assert.Equal(3, manifest.Docs);          // fingerprints 10, 11 and 14
+        Assert.Equal(4, manifest.Tracks);        // 1 (with 2 merged in), 3, 4 and 5
+        Assert.Equal(5, manifest.Docs);          // every fingerprint, linked or not
 
         // A noisy copy of track 2's fingerprint finds track 1, which it was merged into, with both their recordings.
         var match = Assert.Single(store.Search(Noisy(Song(200, 700), 11), 180));
@@ -242,10 +242,12 @@ public sealed class AcoustIdTests
         Assert.Empty(store.Search(Song(100, 900), 208));
         Assert.Single(store.Search(Song(100, 900), null));
 
-        // Track 5 gained a link on day 3; track 3 lost its link; track 4 never had one.
-        Assert.Equal(Track5, Assert.Single(store.Search(Song(500, 900), 300)).AcoustId);
-        Assert.Empty(store.Search(Song(300, 900), 240));
-        Assert.Empty(store.Search(Song(400, 900), 210));
+        // Track 5 gained a link on day 3; track 3 lost its link and track 4 never had one, but their AcoustIDs are found.
+        Assert.Equal(new[] { (RecordingE, 1) }, Assert.Single(store.Search(Song(500, 900), 300)).Recordings);
+        var unlinked = Assert.Single(store.Search(Song(300, 900), 240));
+        Assert.Equal(Track3, unlinked.AcoustId);
+        Assert.Empty(unlinked.Recordings);
+        Assert.Equal(Track4, Assert.Single(store.Search(Song(400, 900), 210)).AcoustId);
         Assert.Empty(store.Search(Song(600, 900), null));
     }
 
@@ -314,8 +316,8 @@ public sealed class AcoustIdTests
         Assert.Equal(Day1.AddDays(1), AcoustIdReplay.ReadProgress(AcoustIdFolder.Root(data))!.Through);
         using (var store = new AcoustIdStore(first!, AcoustIdFolder.ArchiveFolder(data)))
         {
-            Assert.Empty(store.Search(Song(500, 900), 300));   // no link yet
-            Assert.Single(store.Search(Song(300, 900), 240));  // not yet disabled
+            Assert.Empty(Assert.Single(store.Search(Song(500, 900), 300)).Recordings);       // no link yet
+            Assert.NotEmpty(Assert.Single(store.Search(Song(300, 900), 240)).Recordings);    // not yet disabled
         }
 
         WriteDays(downloads, 3);
@@ -325,8 +327,8 @@ public sealed class AcoustIdTests
         using var after = new AcoustIdStore(second!, AcoustIdFolder.ArchiveFolder(data));
         Assert.Equal(Day1.AddDays(2), after.Manifest.Through);
         Assert.Equal(5, after.Manifest.Fingerprints);
-        Assert.Single(after.Search(Song(500, 900), 300));
-        Assert.Empty(after.Search(Song(300, 900), 240));
+        Assert.NotEmpty(Assert.Single(after.Search(Song(500, 900), 300)).Recordings);
+        Assert.Empty(Assert.Single(after.Search(Song(300, 900), 240)).Recordings);
         Assert.Equal(second, AcoustIdFolder.Current(data));
         AcoustIdFolder.RemoveOld(data, second);
         Assert.False(Directory.Exists(first));
@@ -345,7 +347,7 @@ public sealed class AcoustIdTests
             Assert.Null(state.AcoustId);
             Assert.True(data.BuildIfNewer(TestContext.Current.CancellationToken));
             Assert.NotNull(state.AcoustId);
-            Assert.Equal(new AcoustIdData(Day1.AddDays(2), 3), state.Data.AcoustId);
+            Assert.Equal(new AcoustIdData(Day1.AddDays(2), 5), state.Data.AcoustId);   // every fingerprint, linked or not
             Assert.False(state.Data.Ready);   // no MusicBrainz export
             Assert.True(state.Data.LastRefresh!.Ok);
             Assert.False(data.BuildIfNewer(TestContext.Current.CancellationToken));   // nothing new
