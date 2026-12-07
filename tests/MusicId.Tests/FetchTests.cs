@@ -21,7 +21,7 @@ public sealed class FetchTests
             ["mbdump-cover-art-archive"] = FakeServer.Noise(9_000, 3),
             ["mbdump-edit"] = FakeServer.Noise(1_000, 4),
         }, wrongSumFor);
-        var tables = new[] { "fingerprint", "track", "track_fingerprint", "track_mbid", "meta" };
+        var tables = new[] { "fingerprint", "track", "track_fingerprint", "track_mbid", "meta", "track_meta", "track_puid" };
         server.Month(2026, 11, new[] { 28, 29, 30 }.SelectMany(day => tables.Select(table => (new DateOnly(2026, 11, day), table, table == "fingerprint" ? 3000 : 40))));
         server.Month(2026, 12, tables.Select(table => (new DateOnly(2026, 12, 1), table, table == "fingerprint" ? 3000 : 40)));
         return server;
@@ -53,10 +53,10 @@ public sealed class FetchTests
         Assert.Equal("musicbrainz/20261205-002220/mbdump.tar.bz2", catalog.Files[0].Path);
 
         var acoustId = catalog.Files.Where(file => file.Source == Source.AcoustId).ToList();
-        Assert.Equal(3 * 4, acoustId.Count);
+        Assert.Equal(3 * 6, acoustId.Count);
         Assert.Equal("acoustid/2026/2026-11/2026-11-29-fingerprint-update.jsonl.gz", acoustId[0].Path);
-        Assert.Equal(["fingerprint", "track", "track_fingerprint", "track_mbid"], acoustId.Take(4).Select(file => file.Part));
-        Assert.DoesNotContain(acoustId, file => file.Part == "meta" || file.Day < new DateOnly(2026, 11, 29));
+        Assert.Equal(["fingerprint", "track", "track_fingerprint", "track_mbid", "meta", "track_meta"], acoustId.Take(6).Select(file => file.Part));
+        Assert.DoesNotContain(acoustId, file => file.Part == "track_puid" || file.Day < new DateOnly(2026, 11, 29));
         Assert.Equal(acoustId.OrderBy(file => file.Day).Select(file => file.Day), acoustId.Select(file => file.Day));
     }
 
@@ -73,7 +73,7 @@ public sealed class FetchTests
         var again = await ReadAsync(server, Options(folder));
         Assert.Equal(1, server.Gets(november));
         Assert.Equal(2, server.Gets(december));
-        Assert.Equal(3 * 4 + 3, again.Files.Count);
+        Assert.Equal(3 * 6 + 3, again.Files.Count);
     }
 
     [Fact]

@@ -151,7 +151,7 @@ The biggest files are the tracks (1.4 GB), the recordings (1.2 GB), the recordin
 - Every day from 2011-08-19 to 2026-12-05 is there, 5,588 days with no gaps, and every day has all seven tables (an
   empty table is a 20-byte gzip file).
 - Tables published: `fingerprint`, `track`, `track_fingerprint`, `track_mbid`, `track_meta`, `meta`, `track_puid`.
-  music-id uses the first four.
+  music-id uses all but `track_puid`.
 
 ### Records
 
@@ -195,8 +195,8 @@ sample: 6,627 new links, 429 updated, 558 disabled. 4,406 rows are about tracks 
 A link counts unless `disabled` is true. A later row for the same key replaces the earlier one.
 
 `meta` and `track_meta`: tags submitted with fingerprints (track, artist, album, album artist, track and disc number,
-year), with no link to MusicBrainz. Not used: answers come from MusicBrainz, and these are user-submitted. Skipping
-them saves 10 GB of downloads.
+year), with no link to MusicBrainz. music-id uses them only for an AcoustID that has no MusicBrainz recording, about
+half of all fingerprints, and marks what comes from them as less certain: nobody checks these tags.
 
 `track_puid`: old MusicDNS PUIDs. Not used.
 
@@ -210,11 +210,12 @@ Compressed, all days through 2026-12-05:
 | `track` | 2.6 GB |
 | `track_fingerprint` | 1.4 GB |
 | `track_mbid` | 1.1 GB |
-| `meta` (not used) | 5.8 GB |
-| `track_meta` (not used) | 4.4 GB |
+| `meta` | 5.8 GB |
+| `track_meta` | 4.4 GB |
 | `track_puid` (not used) | 0.2 GB |
 
-- The largest day is 2011-09-19 at 4.6 GB (four used tables). The first weeks of 2011 run 1.5 to 4.6 GB a day.
+- The largest day is 2011-09-19 at 4.6 GB, not counting `meta` and `track_meta`. The first weeks of 2011 run 1.5 to
+  4.6 GB a day.
 - Recent days average 25 to 62 MB (2022–2026), up to about 300 MB.
 - Fingerprint files gunzip to about 2.3 times their size (sample: 52.8 MB to 121.9 MB).
 

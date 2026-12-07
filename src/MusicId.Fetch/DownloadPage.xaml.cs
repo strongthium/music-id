@@ -88,7 +88,7 @@ public sealed partial class DownloadPage : UserControl
         {
             var drive = new DriveInfo(Path.GetPathRoot(options.DataFolder)!);
             FreeText.Text = drive.IsReady
-                ? $"{Sizes.Format(drive.AvailableFreeSpace)} free on {drive.Name.TrimEnd('\\')}. Everything music-id uses comes to about 421 GB (December 2026), and grows by about 2 GB a month."
+                ? $"{Sizes.Format(drive.AvailableFreeSpace)} free on {drive.Name.TrimEnd('\\')}. Everything music-id uses comes to about 431 GB (December 2026), and grows by about 2 GB a month."
                 : $"{drive.Name.TrimEnd('\\')} isn't ready.";
         }
         catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException)

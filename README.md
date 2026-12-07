@@ -122,8 +122,9 @@ Downloads the MusicBrainz and AcoustID data sets into a folder, checks every fil
 
 - **What it downloads.** By default, what music-id uses: MusicBrainz's newest full export (`mbdump`, `mbdump-derived`
   and `mbdump-cover-art-archive`, about 8.5 GB) and AcoustID's daily files for the `fingerprint`, `track`,
-  `track_fingerprint` and `track_mbid` tables, from 2011-08-19 to the latest day published (about 413 GB). About
-  421 GB and 22,000 files in all, in December 2026. Other MusicBrainz files and AcoustID tables can be chosen too.
+  `track_fingerprint`, `track_mbid`, `meta` and `track_meta` tables, from 2011-08-19 to the latest day published
+  (about 423 GB). About 431 GB and 33,500 files in all, in December 2026. Other MusicBrainz files and AcoustID tables
+  can be chosen too.
 - **Checked file by file.** MusicBrainz files are checked against the export's `SHA256SUMS`. AcoustID files are checked
   against the size in AcoustID's own list, and by reading the whole gzip, whose CRC-32 and length have to match. A file
   is written as `name.part` and gets its own name only once it has passed, so a file under its own name has been
@@ -146,9 +147,9 @@ On **Linux** it writes a line for each file checked, with the running total:
 $ music-id-fetch --data /srv/music-id-data
 music-id-fetch 1.0.0.0, downloading into /srv/music-id-data
 MusicBrainz export 20261205-002220: 3 files, 8.52 GB
-AcoustID, 4 tables through 2026-12-05: 22,352 files, 413 GB
-2026-12-06 18:02:11       1 of 22,355  22,354 left  9.00 KB of 421 GB  verified  acoustid/2011/2011-08/2011-08-19-track-update.jsonl.gz  (9.00 KB)
-2026-12-06 18:02:11       2 of 22,355  22,353 left  12.5 KB of 421 GB  verified  acoustid/2011/2011-08/2011-08-19-track_mbid-update.jsonl.gz  (3.50 KB)
+AcoustID, 6 tables through 2026-12-05: 33,528 files, 423 GB
+2026-12-06 18:02:11       1 of 33,531  33,530 left  9.00 KB of 431 GB  verified  acoustid/2011/2011-08/2011-08-19-track-update.jsonl.gz  (9.00 KB)
+2026-12-06 18:02:11       2 of 33,531  33,529 left  12.5 KB of 431 GB  verified  acoustid/2011/2011-08/2011-08-19-track_mbid-update.jsonl.gz  (3.50 KB)
 ```
 
 (Made-up sizes.) `music-id-fetch help` lists the options: `--data`, `--musicbrainz`, `--acoustid`, `--connections`,

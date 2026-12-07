@@ -43,8 +43,8 @@ public static class DataSets
         new("track", "The AcoustIDs. CC BY-SA 3.0.", true),
         new("track_fingerprint", "Which AcoustID each fingerprint belongs to. CC BY-SA 3.0.", true),
         new("track_mbid", "Links from AcoustIDs to MusicBrainz recordings: AcoustID's MusicBrainz mapping, CC0.", true),
-        new("meta", "Tags submitted with fingerprints (title, artist, album): about 5.8 GB. CC BY-SA 3.0.", false),
-        new("track_meta", "Which AcoustID each submitted tag belongs to: about 4.4 GB. CC BY-SA 3.0.", false),
+        new("meta", "Tags submitted with fingerprints (title, artist, album), for AcoustIDs with no MusicBrainz recording: about 5.8 GB. CC BY-SA 3.0.", true),
+        new("track_meta", "Which AcoustID each submitted tag belongs to: about 4.4 GB. CC BY-SA 3.0.", true),
         new("track_puid", "Old MusicDNS PUIDs. CC BY-SA 3.0.", false),
     ];
 
