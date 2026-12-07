@@ -16,9 +16,9 @@
         <Image x:Name="Logo" Width="30" Height="30" />
         <TextBlock Text="music-id-fetch" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" Margin="12,0,0,0" />
       </StackPanel>
-      <RadioButton x:Name="AboutNav" DockPanel.Dock="Bottom" Style="{StaticResource NavItem}" Tag="&#xE946;" Content="About" Checked="About_Checked" />
+      <RadioButton x:Name="AboutNav" GroupName="Pages" DockPanel.Dock="Bottom" Style="{StaticResource NavItem}" Tag="&#xE946;" Content="About" Checked="About_Checked" />
       <StackPanel>
-        <RadioButton x:Name="DownloadNav" Style="{StaticResource NavItem}" Tag="&#xE896;" Content="Download" IsChecked="True" Checked="Download_Checked" />
+        <RadioButton x:Name="DownloadNav" GroupName="Pages" Style="{StaticResource NavItem}" Tag="&#xE896;" Content="Download" IsChecked="True" Checked="Download_Checked" />
       </StackPanel>
     </DockPanel>
 
