@@ -16,7 +16,8 @@ const string Usage = """
       --musicbrainz <list>   MusicBrainz files, or "none"
                              (default: mbdump,mbdump-derived,mbdump-cover-art-archive)
       --acoustid <list>      AcoustID tables, or "none"
-                             (default: fingerprint,track,track_fingerprint,track_mbid)
+                             (default: fingerprint,track,track_fingerprint,track_mbid,meta,
+                             track_meta)
       --connections <n>      downloads at once from each server, 1 to 4 (default: 2)
       --recheck              check every file downloaded before again (it reads all of them)
       --list                 say what there is to download and how much, and download nothing

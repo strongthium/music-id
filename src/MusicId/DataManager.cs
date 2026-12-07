@@ -348,7 +348,9 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
             : replaying is { } r
                 ? new BuildProgress("acoustid", r.Message, r.Percent)
                 : store is null
-                    ? new BuildProgress("waiting", $"The data hasn't been built yet: there's no MusicBrainz export in {settings.DownloadsFolder} to build from.")
+                    ? new BuildProgress("waiting", !HasExport()
+                        ? $"The data hasn't been built yet: there's no MusicBrainz export in {settings.DownloadsFolder} to build from."
+                        : "The data hasn't been built yet: its first build is about to start.")
                     : acoustId is null
                         ? new BuildProgress("waiting", $"The MusicBrainz data is built, so recordings and releases can be looked up by MBID. Fingerprint lookups need the AcoustID data: there's nothing yet to build it from: {acoustIdFrom.Where}.")
                         : null;
@@ -360,6 +362,19 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
             Refreshing: (building is not null || replaying is not null || downloading is not null) && store is not null && acoustId is not null,
             LastRefresh: lastRefresh,
             Build: progress);
+    }
+
+    /// <summary>Whether there's an export in the downloads folder to build from, as far as can be told.</summary>
+    private bool HasExport()
+    {
+        try
+        {
+            return MusicBrainzFolder.Newest(settings.DownloadsFolder) is not null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     public void Dispose()

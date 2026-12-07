@@ -8,11 +8,40 @@
 [![Latest release](https://img.shields.io/github/v/release/strongthium/music-id?label=release)](https://github.com/strongthium/music-id/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-A free, open-source server that identifies songs from their acoustic fingerprint (Chromaprint, `fpcalc`) or their
-artist, title and album, with MusicBrainz and AcoustID data kept on your own machine. It is being built. What works
-today: **music-id-fetch**, which downloads the data the server uses, and **music-id**, the server itself, which runs,
-installs itself as a service, builds its MusicBrainz and AcoustID data, and answers fingerprint lookups, searches by
-artist, title and album, and recordings and releases by MBID.
+`music-id` is a song identification server of your own, for Linux and Windows: a self-hosted AcoustID and MusicBrainz
+lookup. Music library servers and taggers send it a song's acoustic fingerprint, made by Chromaprint (`fpcalc`), or its
+artist, title and album, and it answers with the MusicBrainz recordings it is and the releases each is on: the tags a
+tagger writes. It answers from MusicBrainz's and AcoustID's own data, downloaded and built into files on your machine,
+and keeps them up to date by itself, so nothing about your music leaves it.
+
+It's one small program that sets itself up as a service with `service install`, and a downloader, `music-id-fetch`,
+which fetches the data sets and checks every file.
+
+**In short:** self-hosted AcoustID server and MusicBrainz lookup, Chromaprint fingerprint matching scored as AcoustID
+scores it, every one of AcoustID's 95 million fingerprints, text search by artist, title and album, recordings and
+releases by MBID with ISRCs, genres, labels, track and disc numbers, JSON over HTTP, an optional API key, refreshed
+twice a week from MusicBrainz's exports, runs as a systemd or Windows service.
+
+```
+curl -d '{"fingerprint":"AQADtEmUaEkSRZEGAAAAAA…","duration":215}' http://127.0.0.1:7845/v1/lookup
+```
+
+```json
+{
+  "results": [
+    {
+      "score": 0.9731, "by": "fingerprint", "acoustid": "aaaaaaaa-0000-4000-8000-000000000001",
+      "recording": { "mbid": "11111111-0000-4000-8000-000000005000", "title": "Song One", "length": 215000, "artists": [ { "name": "Ada Band", … } ], … },
+      "releases": [ { "mbid": "22222222-0000-4000-8000-000000000100", "title": "First Album", "date": "1997-05-21", "track": { "position": 1, … }, … } ]
+    }
+  ],
+  "licenses": { "musicbrainz": "CC0-1.0", "genres": "CC-BY-NC-SA-3.0", "acoustid": "CC-BY-SA-3.0" }
+}
+```
+
+**[The manual](docs/README.md)** goes through every command, with what each part does and how to use it.
+
+The examples are of made-up data.
 
 ## music-id, the server
 
@@ -168,7 +197,8 @@ The data is kept up to date while the server runs; every half hour it looks for 
   come, MusicBrainz is asked for its latest export, and a newer one is downloaded, checked against its `SHA256SUMS` and
   built. When it isn't out yet, it's asked again three hours later. It downloads only into the data folder's own
   downloads: a folder given with `--downloads` is music-id-fetch's to keep up to date, and is only read.
-- **AcoustID:** for now, the AcoustID days in the downloads folder are replayed as they arrive.
+- **AcoustID:** for now, the AcoustID days in the downloads folder are replayed as they arrive. music-id will take
+  AcoustID's data already in its own condensed form, when that's published; the API won't change for it.
 - Each new build is made beside the data in use and switched to once it's finished. A download or build that fails
   leaves the data in use as it was, and `last_refresh` in `GET /v1/status` says what happened.
 
@@ -278,26 +308,132 @@ or not its AcoustID links to MusicBrainz yet. A replay that's stopped continues 
 
 What's in the files, and how they're laid out, is written down in [docs/data-notes.md](docs/data-notes.md).
 
+## What's sent where
+
+The songs and names music-id is asked about stay on your machine: it sends them nowhere, and keeps no record of them.
+Its only requests are for the data, to MusicBrainz (`data.metabrainz.org`) on the refresh days, unless music-id-fetch
+keeps its downloads, and for its own newer version, to GitHub, once a day. music-id-fetch asks MusicBrainz and AcoustID
+(`data.acoustid.org`) for their files. Each says what it is in its `User-Agent`, and nothing about you is sent. See
+[Your data, and what's sent where](docs/your-data.md).
+
 ## Needs
 
 - music-id: x64 Linux or Windows, with the [ASP.NET Core Runtime 10](https://dotnet.microsoft.com/download/dotnet/10.0)
   or a later one, and on Linux OpenSSL 3. It needs the ASP.NET Core Runtime rather than the plain .NET one because its
-  web server, Kestrel, comes with it: that way the program brings no packages of its own, and is 0.4 MB.
-  Building the MusicBrainz data takes about 14 GB of memory for about 3 minutes on an 8-core PC, and 9 GB of disk for
-  the data built (twice that while a new export is built beside the one in use), besides the downloads.
-  Replaying all of AcoustID (5,588 days, 408 GB of files) is expected to take about an hour on the same PC, and about
-  175 GB of disk (about 200 GB at the peak, while the index is built), besides the downloads; measured so far on its
-  first week.
+  web server, Kestrel, comes with it: that way the program brings no packages of its own, and is 0.6 MB.
+  Measured on an 8-core, 16-thread PC with 64 GB of memory, onto a hard disk: building the MusicBrainz data took
+  3.2 minutes and 14 GB of memory at its peak, for 9 GB of data (twice that while a new export is built beside the one
+  in use). Replaying all of AcoustID (5,588 days, 408 GB of files) took 2 hours 40 minutes, and indexing it 54 minutes
+  and 38.5 GB of memory at its peak, for 198 GB of data (and another 36 GB while a new index is built beside the one in
+  use). All of that is besides the downloads, 431 GB. Lookups take about 10 ms once the index they read is in memory;
+  from a hard disk, the first ones wait for the disk. See [The data](docs/the-data.md#how-big-and-how-long).
 - music-id-fetch.exe: Windows 10 or 11 on an x64 PC, with the
   [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) or a later one.
 - music-id-fetch for Linux: x64 Linux with the [.NET 10 Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) or a
   later one, and OpenSSL 3.
+
+## Not tried on a real machine yet
+
+These are tested only as far as can be done without changing the computer they run on, and with made-up servers in
+place of MusicBrainz's and GitHub's:
+
+- installing and taking away the service, on Linux and on Windows (the release workflow does start the Linux program on
+  Fedora and read its status);
+- updating from a release, and `--auto-update` restarting an installed service: there's no release yet;
+- the server downloading MusicBrainz's next export by itself. The same code downloaded the real export in
+  music-id-fetch.
+
+Fingerprint lookups were checked against the whole of AcoustID's data: 54 songs fingerprinted with `fpcalc` from a music
+library were all found, and every fingerprint they matched decodes to exactly the values in AcoustID's own files, and
+scores the same.
 
 ## Building
 
 With the .NET 10 SDK or a later one, `build.ps1` (or `build.cmd`) runs the tests and puts the programs in `public\`:
 music-id and music-id-fetch, for Windows and for Linux. `dotnet test` runs the tests alone. They need no network: the
 downloads in them come from a made-up server, and the server's tests talk to it on 127.0.0.1.
+
+## Strongthium open-source tools
+
+The other free, MIT-licensed tools from Strongthium Labs, each built by GitHub Actions from its source at [github.com/strongthium](https://github.com/strongthium):
+
+<table>
+  <tr>
+    <td width="64" align="center" valign="top">
+      <a href="https://github.com/strongthium/emudhra-security-patch"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/dark/certificate.svg"><img src="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/light/certificate.svg" width="48" height="48" alt="Strongthium eMudhra Security Patch icon"></picture></a>
+    </td>
+    <td valign="top">
+      <a href="https://github.com/strongthium/emudhra-security-patch"><b>Strongthium eMudhra Security Patch</b></a><br>
+      <sub><b>Certificate trust-store patch for Windows and Linux.</b> Finds eMudhra's G3B and G3C intermediate CAs, and the roots above them, and distrusts them.</sub>
+    </td>
+    <td width="64" align="center" valign="top">
+      <a href="https://github.com/strongthium/folder-size"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/dark/treemap.svg"><img src="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/light/treemap.svg" width="48" height="48" alt="Strongthium Folder Size icon"></picture></a>
+    </td>
+    <td valign="top">
+      <a href="https://github.com/strongthium/folder-size"><b>Strongthium Folder Size</b></a><br>
+      <sub><b>Fast disk space analyzer for Windows.</b> Every folder added up, largest first, as a tree, a treemap, the largest files and the space by type.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="64" align="center" valign="top">
+      <a href="https://github.com/strongthium/health-reminder"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/dark/pill.svg"><img src="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/light/pill.svg" width="48" height="48" alt="Strongthium Health Reminder icon"></picture></a>
+    </td>
+    <td valign="top">
+      <a href="https://github.com/strongthium/health-reminder"><b>Strongthium Health Reminder</b></a><br>
+      <sub><b>Medication reminder, pill identifier and meal planner for Windows.</b> Insistent reminders of pills, meals and water, with a picture of the very pill to take.</sub>
+    </td>
+    <td width="64" align="center" valign="top">
+      <a href="https://github.com/strongthium/host-dossier"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/dark/dossier.svg"><img src="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/light/dossier.svg" width="48" height="48" alt="Strongthium Host Dossier icon"></picture></a>
+    </td>
+    <td valign="top">
+      <a href="https://github.com/strongthium/host-dossier"><b>Strongthium Host Dossier</b></a><br>
+      <sub><b>Domain and IP lookup tool for Windows and Linux.</b> WHOIS, DNS, TLS, open ports and every mail record of a domain or an address, in one report.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="64" align="center" valign="top">
+      <a href="https://github.com/strongthium/outbound-watch"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/dark/outbound.svg"><img src="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/light/outbound.svg" width="48" height="48" alt="Strongthium Outbound Watch icon"></picture></a>
+    </td>
+    <td valign="top">
+      <a href="https://github.com/strongthium/outbound-watch"><b>Strongthium Outbound Watch</b></a><br>
+      <sub><b>Outbound connection monitor for Windows.</b> Where every program on your PC connects to, live and as history, and a warning when one goes somewhere new.</sub>
+    </td>
+    <td width="64" align="center" valign="top">
+      <a href="https://github.com/strongthium/raw-convert"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/dark/camera.svg"><img src="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/light/camera.svg" width="48" height="48" alt="Strongthium RAW Convert icon"></picture></a>
+    </td>
+    <td valign="top">
+      <a href="https://github.com/strongthium/raw-convert"><b>Strongthium RAW Convert</b></a><br>
+      <sub><b>Batch CR2 to PNG and TIFF converter for Windows.</b> Folders of Canon RAW photos made lossless PNG or TIFF at full size, with the date, camera and GPS kept.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="64" align="center" valign="top">
+      <a href="https://github.com/strongthium/video-dispatch"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/dark/video.svg"><img src="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/light/video.svg" width="48" height="48" alt="Strongthium Video Dispatch icon"></picture></a>
+    </td>
+    <td valign="top">
+      <a href="https://github.com/strongthium/video-dispatch"><b>Strongthium Video Dispatch</b></a><br>
+      <sub><b>TikTok and YouTube uploader and video editor for Windows.</b> One video queued to TikTok, YouTube and Shorts, cut and trimmed with Windows' own tools.</sub>
+    </td>
+    <td width="64" align="center" valign="top">
+      <a href="https://github.com/strongthium/webdav-server"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/dark/webdav.svg"><img src="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/light/webdav.svg" width="48" height="48" alt="Strongthium WebDAV Server icon"></picture></a>
+    </td>
+    <td valign="top">
+      <a href="https://github.com/strongthium/webdav-server"><b>Strongthium WebDAV Server</b></a><br>
+      <sub><b>Self-hosted WebDAV server for Linux and Windows.</b> Files by user or by path, Nextcloud-compatible, with bans and IP, ASN and country whitelists.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="64" align="center" valign="top">
+      <a href="https://github.com/strongthium/word-link"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/dark/link.svg"><img src="https://raw.githubusercontent.com/strongthium/.github/main/profile/icons/light/link.svg" width="48" height="48" alt="Strongthium Word Link icon"></picture></a>
+    </td>
+    <td valign="top">
+      <a href="https://github.com/strongthium/word-link"><b>Strongthium Word Link</b></a><br>
+      <sub><b>Clue finder for word-association party games, for Windows.</b> The board by colour in, a one-word clue out: the word that links the most of yours and keeps clear of the rest.</sub>
+    </td>
+    <td></td>
+    <td></td>
+  </tr>
+</table>
 
 ## More from Strongthium
 

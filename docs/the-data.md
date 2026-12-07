@@ -1,0 +1,117 @@
+<p align="center">
+  <a href="https://strongthium.com" title="Strongthium Labs"><img src="https://raw.githubusercontent.com/strongthium/.github/main/profile/banner-2200x440.png" alt="Strongthium Labs: Take back control of your internet."></a>
+</p>
+
+[music-id](../README.md) › [Manual](README.md) › The data
+
+# The data
+
+music-id answers from two open data sets, built into files of its own on your computer:
+
+| | |
+|---|---|
+| **MusicBrainz** | recordings, releases, tracks, artists, labels, ISRCs, genres: what a tagger writes. From MusicBrainz's full export, made twice a week, about 8.5 GB downloaded |
+| **AcoustID** | about 95 million acoustic fingerprints, the AcoustIDs they belong to, and which MusicBrainz recordings each AcoustID is. From AcoustID's daily files since 2011-08-19, about 423 GB downloaded |
+
+Their licenses go with the data: see [The data and its licenses](licenses.md).
+
+## Where it builds from
+
+The data is built from the downloads folder: the data folder's own `downloads`, or a folder given with
+[`--downloads`](settings.md), laid out as [music-id-fetch](music-id-fetch.md) lays it out:
+
+```
+musicbrainz/20261205-002220/mbdump.tar.bz2, mbdump-derived.tar.bz2, …
+acoustid/2026/2026-12/2026-12-05-fingerprint-update.jsonl.gz, …
+```
+
+- **MusicBrainz:** the newest export there with `mbdump.tar.bz2`. With `mbdump-derived.tar.bz2` too, the answers have
+  genres; without it they don't.
+- **AcoustID:** the days there, in order, from the first. For now music-id replays AcoustID's own daily files, which is
+  why the downloads are so big; it will take AcoustID's data already in its own condensed form, when that's published,
+  and the API won't change for it.
+
+The quickest way to fill the folder is music-id-fetch. A folder given with `--downloads` is only ever read: keeping it up
+to date is music-id-fetch's job.
+
+## The first build
+
+`serve` starts answering at once, and builds in the background:
+
+1. **MusicBrainz** is built from its export. From then on, recordings and releases can be asked for by their MBID, and
+   searches answer.
+2. **AcoustID's** days are replayed into music-id's own tables, then every fingerprint is indexed. From then on, the
+   server is **ready**, and fingerprint lookups answer.
+
+Until then, `GET /v1/status` says `"ready": false`, with the stage it's at and how far along it is, and what can't be
+answered yet answers `503`, with the same. A build that's stopped is started again from the beginning, except the
+AcoustID replay, which saves its progress after each batch of about 4 GB of files, and continues from there.
+
+## Keeping it up to date
+
+While it runs, every half hour, and when asked (`music-id refresh`, or `POST /v1/refresh`):
+
+1. **MusicBrainz:** once one of the refresh days (Wednesday and Saturday by default, as MusicBrainz makes them) has come
+   since the export in use, MusicBrainz is asked for its latest export. A newer one is downloaded into the data folder's
+   own downloads, with each file checked against the export's `SHA256SUMS`, and continues where it stopped after a
+   dropped connection. When there's nothing newer yet, it asks again three hours later. With a `--downloads` folder, it
+   downloads nothing: it builds whatever newer export music-id-fetch has put there.
+2. **The newest export** in the downloads folder is built, when it's newer than the one in use.
+3. **AcoustID's** new days are replayed, and the index is built again.
+
+Each new build is made beside the data in use, which goes on answering, and is switched to once it's finished; the old
+one is deleted once the requests still reading it have finished. A download or build that fails, or is stopped, leaves
+the data in use as it was, and `last_refresh` in the status says what happened. A build in a format an older music-id
+made is built again when a newer music-id starts.
+
+`music-id refresh` and `POST /v1/refresh` do all of this now, whatever the day: MusicBrainz is asked for its latest
+export at once, unless the downloads are a `--downloads` folder.
+
+## How big and how long
+
+Measured on an 8-core, 16-thread PC with 64 GB of memory, the data on a hard disk, with MusicBrainz's export of
+2026-12-05 and AcoustID through that day:
+
+| | MusicBrainz | AcoustID |
+|---|---|---|
+| **Downloaded** | 8.5 GB | 423 GB |
+| **Built** | 9.0 GB | 197.5 GB: the fingerprints 154.1 GB, the tables 7.3 GB, the index 36.1 GB |
+| **While rebuilding** | twice that, for a moment: the new export beside the one in use | another index beside the one in use |
+| **First build** | 3.2 minutes | 2 hours 40 minutes replaying, then 54 minutes indexing |
+| **Memory at the peak** | 14.2 GB | 38.5 GB, while indexing |
+| **Holds** | 41.3 million recordings, 6.0 million releases, 59.4 million tracks | 95.2 million fingerprints on 76.2 million AcoustIDs, 27.0 million links to recordings |
+
+Answers are read from the built files as they're needed, so the server itself uses little memory, and the operating
+system keeps what's read often in memory. With the AcoustID index on a hard disk, a fingerprint lookup took about a
+second before its part of the index had been read, and up to 55 seconds; once read, 10 ms. An SSD
+avoids most of the wait.
+
+## In the data folder
+
+```
+music-id.json                      the settings
+music-id.lock                      held by the music-id using the folder
+downloads/                         the downloads, unless --downloads says otherwise
+musicbrainz/current                which build is in use
+musicbrainz/20261205-002220/       a build, named after its export
+musicbrainz/next/                  a build being made
+acoustid/state/                    every AcoustID, fingerprint and link, as replayed so far
+acoustid/archive/                  every fingerprint, condensed to about 14 bits a value
+acoustid/index/current             which index is in use
+acoustid/index/2026-12-05/         an index, named after its last day
+acoustid/index/next/               an index being made
+```
+
+What's in each file is in the [data notes](data-notes.md).
+
+← [music-id.json](settings.md) · [Contents](README.md) · [Requests and answers](api.md) →
+
+<!-- strongthium-links -->
+
+---
+
+<p align="center"><sub>
+<b>Strongthium open-source tools:</b> <a href="https://github.com/strongthium/emudhra-security-patch">eMudhra Security Patch</a> · <a href="https://github.com/strongthium/folder-size">Folder Size</a> · <a href="https://github.com/strongthium/health-reminder">Health Reminder</a> · <a href="https://github.com/strongthium/host-dossier">Host Dossier</a> · <b>Music ID</b> · <a href="https://github.com/strongthium/outbound-watch">Outbound Watch</a> · <a href="https://github.com/strongthium/raw-convert">RAW Convert</a> · <a href="https://github.com/strongthium/video-dispatch">Video Dispatch</a> · <a href="https://github.com/strongthium/webdav-server">WebDAV Server</a> · <a href="https://github.com/strongthium/word-link">Word Link</a><br>
+<b>More from Strongthium:</b> <a href="https://strongthium.com/linux-server-firewall">Guard</a> · <a href="https://strongthium.com/self-hosted-mail-server">Mail</a> · <a href="https://strongthium.com/self-hosted-live-chat">Chat</a> · <a href="https://strongthium.com/windows-ssh-client">Remote</a> · <a href="https://strongthium.com/twilio-sms-desktop-app">SMS</a> · <a href="https://strongthium.com/time-tracking-invoicing-software">Work</a> · <a href="https://strongthium.com/windows-registry-editor">Registry</a> · <a href="https://strongthium.com/cfml-server">DotCF</a> · <a href="https://strongthium.com/video-conferencing-dial-up-modem">Convey</a><br>
+<a href="https://strongthium.com">Strongthium Labs</a> · Take back control of your internet.
+</sub></p>

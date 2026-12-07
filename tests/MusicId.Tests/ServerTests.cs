@@ -272,6 +272,23 @@ public sealed class ServerTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task A_request_over_64_KB_is_413_saying_so()
+    {
+        var store = FakeDump.Build(Path.Combine(folder.Path, "mb"));
+        try
+        {
+            var http = await StartAsync(new ServerState { MusicBrainz = store });
+            var (code, json, _) = await SendAsync(http, HttpMethod.Post, "/v1/search", Body(new { title = new string('a', ApiServer.MaxRequestBytes) }));
+            Assert.Equal(HttpStatusCode.RequestEntityTooLarge, code);
+            Assert.Equal("the request is too big: at most 64 KB", json.GetProperty("error").GetString());
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
     public static TheoryData<string, string, string> BadRequests => new()
     {
         { "/v1/lookup", "{", "isn't JSON" },

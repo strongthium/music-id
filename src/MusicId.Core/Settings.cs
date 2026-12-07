@@ -228,8 +228,29 @@ public sealed class Settings
         };
         var temporary = FilePath + ".new";
         File.WriteAllText(temporary, JsonSerializer.Serialize(form, FileJson) + "\n");
-        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            // Written by root into a service's folder, the file goes to the folder's owner, the service's account, which
+            // otherwise couldn't read it.
+            if (Environment.IsPrivilegedProcess) KeepOwner(temporary);
+        }
         File.Move(temporary, FilePath, overwrite: true);
+    }
+
+    private void KeepOwner(string file)
+    {
+        try
+        {
+            var start = new System.Diagnostics.ProcessStartInfo("chown") { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true };
+            foreach (var argument in new[] { $"--reference={DataFolder}", file }) start.ArgumentList.Add(argument);
+            using var process = System.Diagnostics.Process.Start(start);
+            process?.WaitForExit();
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // Without chown the file stays root's, as it would have been anyway.
+        }
     }
 }
 

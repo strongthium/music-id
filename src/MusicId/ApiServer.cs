@@ -154,6 +154,13 @@ internal static class ApiServer
             await WriteAsync(context, StatusCodes.Status400BadRequest, new Api.Failure($"the request isn't JSON: {exception.Message}"));
             return;
         }
+        catch (BadHttpRequestException exception)
+        {
+            await WriteAsync(context, exception.StatusCode, new Api.Failure(exception.StatusCode == StatusCodes.Status413PayloadTooLarge
+                ? $"the request is too big: at most {MaxRequestBytes / 1024} KB"
+                : $"the request couldn't be read: {exception.Message}"));
+            return;
+        }
         if (body.ValueKind != JsonValueKind.Object)
         {
             await WriteAsync(context, StatusCodes.Status400BadRequest, new Api.Failure("the request is a JSON object, such as {\"title\": \"...\"}"));
