@@ -6,8 +6,9 @@
 
 A free, open-source server that identifies songs from their acoustic fingerprint (Chromaprint, `fpcalc`) or their
 artist, title and album, with MusicBrainz and AcoustID data kept on your own machine. It is being built. What works
-today: **music-id-fetch**, which downloads the data the server will use, and **music-id**, the server itself, which
-runs, answers its status, and installs itself as a service, but doesn't build its data or answer lookups yet.
+today: **music-id-fetch**, which downloads the data the server uses, and **music-id**, the server itself, which runs,
+installs itself as a service, builds its MusicBrainz data and answers recordings and releases by MBID. It doesn't build
+the AcoustID data or answer fingerprint lookups and searches yet.
 
 ## music-id, the server
 
@@ -17,13 +18,18 @@ only, unless it's told otherwise.
 ```
 music-id [serve]               answers until it's stopped (Ctrl+C, or its service). The default.
 music-id status                the running copy's status, in words
+music-id settings              the settings in use; given settings, it saves them
+music-id refresh               builds the data from what's downloaded, if it's newer, then stops
 music-id service install       a service that starts with the machine (systemd on Linux, a Windows service)
 music-id service uninstall     takes it away again, and asks before deleting the data
 music-id about | update        who makes it, the data's licenses, and its newer version, if there is one
 ```
 
-Until its data has been built, it says so: `GET /v1/status` answers with `"ready": false`, and the lookups answer `503`
-with the reason and how far the build has got.
+It builds its data from the downloaded MusicBrainz and AcoustID files: from music-id-fetch's folder, given with
+`--downloads`, or from the data folder's own. A newer MusicBrainz export in that folder is built as soon as it's there,
+beside the data in use, which it replaces once it's finished; a build that fails or is stopped leaves the data in use as
+it was. Until the whole first build has finished, `GET /v1/status` answers with `"ready": false` and how far the build
+has got, and the lookups answer `503` with the reason.
 
 ```json
 {
@@ -38,6 +44,38 @@ with the reason and how far the build has got.
 }
 ```
 
+Once the MusicBrainz data is built, a recording or a release can be asked for by its MBID, or by an MBID MusicBrainz has
+merged into it: `GET /v1/recording/{mbid}` gives the recording and the releases it's on (10 by default, most likely
+first: official, not a compilation, earliest; `?releases=n` for more or fewer), and `GET /v1/release/{mbid}` the release
+with its whole track list (`media`, each with its `track_list`). `?genres=false` leaves genres out. Each answer's
+`licenses` names the license of each part it holds.
+
+```json
+{
+  "recording": {
+    "mbid": "11111111-0000-4000-8000-000000005000", "title": "Song One", "length": 215000,
+    "artists": [ { "mbid": "aaaaaaaa-0000-4000-8000-000000000001", "name": "Ada Band", "join": "" } ],
+    "genres": [ { "name": "pop", "count": 5 }, { "name": "rock", "count": 3 } ]
+  },
+  "releases": [
+    {
+      "mbid": "22222222-0000-4000-8000-000000000100", "title": "First Album",
+      "artists": [ { "mbid": "aaaaaaaa-0000-4000-8000-000000000001", "name": "Ada Band", "join": "" } ],
+      "date": "1997-05-21", "country": "GB", "status": "official",
+      "group": { "mbid": "33333333-0000-4000-8000-000000000010", "type": "album", "first": "1997" },
+      "label": "Made-Up Records", "catalog": "MU-001", "barcode": "0123456789012",
+      "medium": { "position": 1, "count": 2, "format": "CD", "tracks": 2 },
+      "track": { "position": 1, "number": "1", "title": "Song One", "length": 214000 },
+      "cover": { "url": "https://coverartarchive.org/release/22222222-0000-4000-8000-000000000100/front" },
+      "genres": [ { "name": "rock", "count": 12 } ]
+    }
+  ],
+  "licenses": { "musicbrainz": "CC0-1.0", "genres": "CC-BY-NC-SA-3.0" }
+}
+```
+
+(Made-up data.) An MBID it doesn't have is `404`.
+
 ### Settings
 
 They're in `music-id.json` in the data folder, under the same names as the switches; a switch wins over the file for
@@ -46,12 +84,14 @@ the run it's given to, and the first start writes the file.
 | Switch | | Default |
 |---|---|---|
 | `--data <folder>` | the data folder, with `music-id.json` | `%ProgramData%\music-id` on Windows; on Linux `/var/lib/music-id` as root, `~/.local/share/music-id` otherwise |
+| `--downloads <folder>` | the downloaded data sets, laid out as music-id-fetch lays them out, so its folder can be used; `default` goes back to the data folder's own | `downloads` in the data folder |
 | `--listen <address>` | where it answers: `127.0.0.1:7845`, `[::1]:7845`, `localhost:7845`, or `*:7845` for every address | `127.0.0.1:7845` |
 | `--key <key>` | an API key, 16 characters or more; every request then sends it in the `X-Api-Key` header | none |
 | `--refresh-days <days>` | when to look for MusicBrainz's new export: `wed,sat`, other days, `daily` or `never` (AcoustID: every day) | `wed,sat` |
 | `--auto-update [on\|off]` | installs a new version by itself, rather than only reporting it in the status | off |
 
 It won't answer other computers without a key: anything but a loopback address needs `--key`.
+`music-id settings --downloads D:\music-id-data` saves a setting without starting the server.
 
 ### As a service
 
@@ -64,6 +104,9 @@ with any of the settings above, which it keeps in `music-id.json`:
 - **Windows:** a service, "Strongthium music-id", running as its own virtual account (`NT SERVICE\music-id`), which can
   change nothing but its data (`%ProgramData%\music-id`, which other users can't read, since it can hold the key) and
   its program (`%ProgramFiles%\Strongthium\music-id`). Its log is in Event Viewer, under Windows Logs, Application.
+
+A downloads folder of its own (`--downloads`) is one the service's account can read: install gives that account read
+access to it on Windows; on Linux it can't be in a home folder, which systemd hides from services.
 
 Its account can change its program so that it can update itself, which it does only with `--auto-update`, or when
 `music-id update` is run. `service uninstall` takes the service and the program away, and keeps the data unless you
@@ -147,6 +190,8 @@ What's in the files, and how they're laid out, is written down in [docs/data-not
 - music-id: x64 Linux or Windows, with the [ASP.NET Core Runtime 10](https://dotnet.microsoft.com/download/dotnet/10.0)
   or a later one, and on Linux OpenSSL 3. It needs the ASP.NET Core Runtime rather than the plain .NET one because its
   web server, Kestrel, comes with it: that way the program brings no packages of its own, and is 0.4 MB.
+  Building the MusicBrainz data takes about 10 GB of memory for 2 to 3 minutes on an 8-core PC, and 6.1 GB of disk for
+  the data built (twice that while a new export is built beside the one in use), besides the downloads.
 - music-id-fetch.exe: Windows 10 or 11 on an x64 PC, with the
   [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) or a later one.
 - music-id-fetch for Linux: x64 Linux with the [.NET 10 Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) or a

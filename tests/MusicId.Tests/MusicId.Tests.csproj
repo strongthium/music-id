@@ -20,4 +20,9 @@
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- A made-up MusicBrainz export, as one COPY text file a table, and bzip2 files made from it and from numbers. -->
+    <None Include="Data/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

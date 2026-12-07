@@ -49,8 +49,7 @@ internal static class ApiServer
         switch (log)
         {
             case LogTo.Console or LogTo.Systemd:
-                builder.Logging.AddConsole(options => options.FormatterName = ShortLog.FormatterName);
-                builder.Logging.AddConsoleFormatter<ShortLog, ShortLogOptions>(options => options.Systemd = log == LogTo.Systemd);
+                ConsoleLog(builder.Logging, log == LogTo.Systemd);
                 break;
             case LogTo.EventLog:
                 if (OperatingSystem.IsWindows())
@@ -66,6 +65,14 @@ internal static class ApiServer
         var keyHash = settings.Key is { } key ? SHA256.HashData(Encoding.UTF8.GetBytes(key)) : null;
         app.Run(context => HandleAsync(context, state, keyHash, logger));
         return app;
+    }
+
+    /// <summary>Short, readable lines on the console: under systemd, the journal adds the time.</summary>
+    public static void ConsoleLog(ILoggingBuilder logging, bool systemd)
+    {
+        logging.AddConsole(options => options.FormatterName = ShortLog.FormatterName);
+        logging.AddConsoleFormatter<ShortLog, ShortLogOptions>(options => options.Systemd = systemd);
+        logging.AddFilter("Microsoft", LogLevel.Warning);
     }
 
     private static async Task HandleAsync(HttpContext context, ServerState state, byte[]? keyHash, ILogger logger)
@@ -96,9 +103,11 @@ internal static class ApiServer
             {
                 if (!path.StartsWith(prefix, StringComparison.Ordinal)) continue;
                 if (!Allowed(context, "GET")) await NotAllowedAsync(context, "GET");
-                else if (!Guid.TryParseExact(path[prefix.Length..], "D", out _))
+                else if (!Guid.TryParseExact(path[prefix.Length..], "D", out var mbid))
                     await WriteAsync(context, StatusCodes.Status400BadRequest, new Api.Failure("that isn't an MBID: it's a UUID like 5b11f4ce-a62d-471e-81fc-a69a8278c7da"));
-                else await AnswerAsync(context, state);
+                else if (Options(request, out var genres, out var releases) is { } problem)
+                    await WriteAsync(context, StatusCodes.Status400BadRequest, new Api.Failure(problem));
+                else await EntityAsync(context, state, prefix == "/v1/recording/", mbid, genres, releases);
                 return;
             }
             await WriteAsync(context, StatusCodes.Status404NotFound, new Api.Failure("not found: the API is under /v1/"));
@@ -110,18 +119,62 @@ internal static class ApiServer
         }
     }
 
-    /// <summary>An answer from the data, once there is some. Until the first build has finished, it's 503 with the
+    /// <summary>A lookup or search, once the data is ready. Until the first build has finished, it's 503 with the
     /// build's progress.</summary>
     private static Task AnswerAsync(HttpContext context, ServerState state)
     {
         var data = state.Data;
-        if (!data.Ready)
-        {
-            context.Response.Headers.RetryAfter = "300";
-            var reason = data.Build?.Message is { Length: > 0 } message ? char.ToLowerInvariant(message[0]) + message[1..].TrimEnd('.') : "the data hasn't been built yet";
-            return WriteAsync(context, StatusCodes.Status503ServiceUnavailable, new Api.Failure($"not ready: {reason}", Api.BuildOf(data)));
-        }
+        if (!data.Ready) return NotReadyAsync(context, data);
         return WriteAsync(context, StatusCodes.Status501NotImplemented, new Api.Failure("this version of music-id can't answer that yet"));
+    }
+
+    private static Task NotReadyAsync(HttpContext context, DataStatus data)
+    {
+        context.Response.Headers.RetryAfter = "300";
+        var reason = data.Build?.Message is { Length: > 0 } message ? char.ToLowerInvariant(message[0]) + message[1..].TrimEnd('.') : "the data hasn't been built yet";
+        return WriteAsync(context, StatusCodes.Status503ServiceUnavailable, new Api.Failure($"not ready: {reason}", Api.BuildOf(data)));
+    }
+
+    /// <summary>A recording or a release by its MBID (merged MBIDs too), once the MusicBrainz data is built: that's
+    /// before the whole first build is ready.</summary>
+    private static Task EntityAsync(HttpContext context, ServerState state, bool recording, Guid mbid, bool genres, int releases)
+    {
+        var store = state.MusicBrainz;
+        if (store is null || !store.TryAcquire())
+        {
+            store = state.MusicBrainz; // replaced just then
+            if (store is null || !store.TryAcquire()) return NotReadyAsync(context, state.Data);
+        }
+        try
+        {
+            var index = recording ? store.FindRecording(mbid) : store.FindRelease(mbid);
+            if (index < 0)
+                return WriteAsync(context, StatusCodes.Status404NotFound, new Api.Failure($"MusicBrainz export {store.Manifest.Export} has no {(recording ? "recording" : "release")} {mbid}"));
+            return recording
+                ? WriteAsync(context, StatusCodes.Status200OK, Answers.ForRecording(store, index, genres, releases))
+                : WriteAsync(context, StatusCodes.Status200OK, Answers.ForRelease(store, index, genres));
+        }
+        finally
+        {
+            store.Release();
+        }
+    }
+
+    /// <summary>The query's options: <c>genres=false</c> leaves genres out, and <c>releases=n</c> changes how many
+    /// releases a recording lists (10 by default).</summary>
+    private static string? Options(HttpRequest request, out bool genres, out int releases)
+    {
+        genres = true;
+        releases = Answers.DefaultReleases;
+        if (request.Query.TryGetValue("genres", out var g))
+        {
+            if (!bool.TryParse(g.ToString(), out genres)) return "genres is true or false";
+        }
+        if (request.Query.TryGetValue("releases", out var r))
+        {
+            if (!int.TryParse(r.ToString(), out releases) || releases is < 0 or > Answers.MaxReleases) return $"releases is a number from 0 to {Answers.MaxReleases}";
+        }
+        return null;
     }
 
     private static bool Allowed(HttpContext context, string method) =>

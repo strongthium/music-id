@@ -241,6 +241,7 @@ internal static class Installer
         if (dotnetRoot is not null && LinuxPathProblem(dotnetRoot) is not null)
             throw new Failed($".NET is in {dotnetRoot}, where the service can't reach it. Install the ASP.NET Core Runtime 10 (or a later one) for the whole machine first.");
         var settings = SettingsFor(data, switches);
+        if (settings.Downloads is { } linuxDownloads && LinuxPathProblem(linuxDownloads) is { } downloadsProblem) throw new Failed(downloadsProblem);
 
         if (File.Exists(LinuxUnit))
         {
@@ -386,6 +387,9 @@ internal static class Installer
             Must(RunLine("icacls", $"\"{data}\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F \"{WindowsAccount}:(OI)(CI)M\""), "Giving the data folder to music-id's account");
         else Must(RunLine("icacls", $"\"{data}\" /grant \"{WindowsAccount}:(OI)(CI)M\""), "Letting music-id's account change its data folder");
         Must(RunLine("icacls", $"\"{WindowsFolder}\" /grant \"{WindowsAccount}:(OI)(CI)M\""), "Letting music-id's account update its program");
+        // A downloads folder elsewhere, such as music-id-fetch's, is one it reads from.
+        if (settings.Downloads is { } downloads && Directory.Exists(downloads))
+            Must(RunLine("icacls", $"\"{downloads}\" /grant \"{WindowsAccount}:(OI)(CI)RX\""), "Letting music-id's account read its downloads folder");
 
         if (!System.Diagnostics.EventLog.SourceExists(ServiceName))
             System.Diagnostics.EventLog.CreateEventSource(new EventSourceCreationData(ServiceName, "Application"));

@@ -141,6 +141,38 @@ public sealed class SettingsTests
     }
 
     [Fact]
+    public void The_downloads_folder_is_the_data_folders_own_unless_one_is_given()
+    {
+        using var folder = new WorkFolder();
+        var settings = Settings.Load(folder.Path);
+        Assert.Null(settings.Downloads);
+        Assert.Equal(Path.Combine(folder.Path, "downloads"), settings.DownloadsFolder);
+
+        var fetched = Path.Combine(folder.Path, "fetched");
+        string[] args = ["--downloads", fetched];
+        var switches = new SettingsSwitches();
+        var i = 0;
+        Assert.True(switches.TryTake(args, ref i));
+        Assert.True(switches.ChangesFile);
+        switches.ApplyTo(settings);
+        settings.Save();
+        Assert.Contains("\"downloads\"", File.ReadAllText(settings.FilePath));
+        Assert.Equal(fetched, Settings.Load(folder.Path).DownloadsFolder);
+
+        new SettingsSwitches { Downloads = "default" }.ApplyTo(settings);
+        settings.Save();
+        Assert.Null(Settings.Load(folder.Path).Downloads);
+    }
+
+    [Fact]
+    public void A_relative_downloads_folder_in_the_file_is_beside_the_settings()
+    {
+        using var folder = new WorkFolder();
+        File.WriteAllText(Path.Combine(folder.Path, "music-id.json"), """{ "downloads": "fetched" }""");
+        Assert.Equal(Path.Combine(folder.Path, "fetched"), Settings.Load(folder.Path).DownloadsFolder);
+    }
+
+    [Fact]
     public void A_bare_auto_update_turns_it_on_and_leaves_the_next_switch()
     {
         string[] args = ["--auto-update", "--listen", "127.0.0.1:1"];

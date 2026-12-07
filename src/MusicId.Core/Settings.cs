@@ -96,6 +96,14 @@ public sealed class Settings
     /// <summary>Whether a new version is installed by itself, rather than only reported in the status.</summary>
     public bool AutoUpdate { get; set; }
 
+    /// <summary>Where the downloaded data sets are, laid out as music-id-fetch lays them out (musicbrainz/<export>/,
+    /// acoustid/<year>/<month>/): a folder music-id-fetch downloads into can be given here. Null is the data folder's
+    /// own downloads folder.</summary>
+    public string? Downloads { get; set; }
+
+    /// <summary>The downloads folder in use: <see cref="Downloads"/>, or the data folder's own.</summary>
+    public string DownloadsFolder => Downloads ?? Path.Combine(DataFolder, "downloads");
+
     public string FilePath => Path.Combine(DataFolder, FileName);
 
     /// <summary>The parsed <see cref="Listen"/>; ask <see cref="Problem"/> first.</summary>
@@ -179,6 +187,7 @@ public sealed class Settings
     {
         public string? Listen { get; set; }
         public string? Key { get; set; }
+        public string? Downloads { get; set; }
         public List<string>? RefreshDays { get; set; }
         public bool? AutoUpdate { get; set; }
     }
@@ -199,6 +208,7 @@ public sealed class Settings
         }
         if (form.Listen is not null) settings.Listen = form.Listen;
         if (form.Key is { Length: > 0 }) settings.Key = form.Key;
+        if (form.Downloads is { Length: > 0 } downloads) settings.Downloads = Path.GetFullPath(downloads, dataFolder);
         if (form.RefreshDays is not null) settings.RefreshDays = ParseDays(form.RefreshDays);
         if (form.AutoUpdate is { } autoUpdate) settings.AutoUpdate = autoUpdate;
         return settings;
@@ -212,6 +222,7 @@ public sealed class Settings
         {
             Listen = Listen,
             Key = Key ?? "",
+            Downloads = Downloads ?? "",
             RefreshDays = [.. RefreshDays.Select(day => day.ToString().ToLowerInvariant())],
             AutoUpdate = AutoUpdate,
         };
@@ -226,16 +237,18 @@ public sealed class Settings
 public sealed class SettingsSwitches
 {
     public string? Data { get; set; }
+    public string? Downloads { get; set; }
     public string? Listen { get; set; }
     public string? Key { get; set; }
     public List<DayOfWeek>? RefreshDays { get; set; }
     public bool? AutoUpdate { get; set; }
 
     /// <summary>Whether a setting the file keeps was given, rather than only the folder.</summary>
-    public bool ChangesFile => Listen is not null || Key is not null || RefreshDays is not null || AutoUpdate is not null;
+    public bool ChangesFile => Downloads is not null || Listen is not null || Key is not null || RefreshDays is not null || AutoUpdate is not null;
 
     public void ApplyTo(Settings settings)
     {
+        if (Downloads is not null) settings.Downloads = Downloads.Length == 0 || Downloads.Equals("default", StringComparison.OrdinalIgnoreCase) ? null : Path.GetFullPath(Downloads);
         if (Listen is not null) settings.Listen = Listen;
         if (Key is not null) settings.Key = Key.Length == 0 || Key.Equals("none", StringComparison.OrdinalIgnoreCase) ? null : Key;
         if (RefreshDays is not null) settings.RefreshDays = RefreshDays;
@@ -251,6 +264,7 @@ public sealed class SettingsSwitches
         switch (args[i])
         {
             case "--data": Data = Path.GetFullPath(Next()); break;
+            case "--downloads": Downloads = Next(); break;
             case "--listen": Listen = Next(); break;
             case "--key": Key = Next(); break;
             case "--refresh-days":

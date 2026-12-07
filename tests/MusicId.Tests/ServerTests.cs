@@ -147,6 +147,62 @@ public sealed class ServerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Recordings_and_releases_are_answered_once_the_MusicBrainz_data_is_built()
+    {
+        var store = FakeDump.Build(Path.Combine(folder.Path, "build"));
+        var state = new ServerState { MusicBrainz = store };
+        try
+        {
+            var http = await StartAsync(state);
+
+            var (code, json, _) = await SendAsync(http, HttpMethod.Get, "/v1/recording/11111111-0000-4000-8000-000000005000");
+            Assert.Equal(HttpStatusCode.OK, code);
+            var recording = json.GetProperty("recording");
+            Assert.Equal("Song One", recording.GetProperty("title").GetString());
+            Assert.Equal(215000, recording.GetProperty("length").GetInt64());
+            Assert.Equal("Ada Band", recording.GetProperty("artists")[0].GetProperty("name").GetString());
+            Assert.Equal("pop", recording.GetProperty("genres")[0].GetProperty("name").GetString());
+            var release = json.GetProperty("releases")[0];
+            Assert.Equal("22222222-0000-4000-8000-000000000100", release.GetProperty("mbid").GetString());
+            Assert.Equal("album", release.GetProperty("group").GetProperty("type").GetString());
+            Assert.False(release.GetProperty("group").TryGetProperty("secondary", out _)); // missing values are left out
+            Assert.Equal(1, release.GetProperty("medium").GetProperty("position").GetInt32());
+            Assert.Equal("1", release.GetProperty("track").GetProperty("number").GetString());
+            Assert.False(release.GetProperty("cover").TryGetProperty("front", out _));
+            Assert.False(release.TryGetProperty("media", out _));
+            Assert.Equal("CC0-1.0", json.GetProperty("licenses").GetProperty("musicbrainz").GetString());
+            Assert.Equal("CC-BY-NC-SA-3.0", json.GetProperty("licenses").GetProperty("genres").GetString());
+            Assert.False(json.GetProperty("licenses").TryGetProperty("acoustid", out _));
+
+            // A merged MBID finds the recording that replaced it.
+            var (_, merged, _) = await SendAsync(http, HttpMethod.Get, "/v1/recording/11111111-0000-4000-8000-00000000dead");
+            Assert.Equal("11111111-0000-4000-8000-000000005000", merged.GetProperty("recording").GetProperty("mbid").GetString());
+
+            var (_, plain, _) = await SendAsync(http, HttpMethod.Get, "/v1/recording/11111111-0000-4000-8000-000000005000?genres=false&releases=1");
+            Assert.False(plain.GetProperty("recording").TryGetProperty("genres", out _));
+            Assert.Equal(1, plain.GetProperty("releases").GetArrayLength());
+            Assert.False(plain.GetProperty("licenses").TryGetProperty("genres", out _));
+
+            var (releaseCode, whole, _) = await SendAsync(http, HttpMethod.Get, "/v1/release/22222222-0000-4000-8000-000000000100");
+            Assert.Equal(HttpStatusCode.OK, releaseCode);
+            var media = whole.GetProperty("release").GetProperty("media");
+            Assert.Equal(2, media.GetArrayLength());
+            Assert.Equal("Song Two\twith a tab", media[0].GetProperty("track_list")[1].GetProperty("title").GetString());
+            Assert.Equal("11111111-0000-4000-8000-000000005001", media[0].GetProperty("track_list")[1].GetProperty("recording").GetProperty("mbid").GetString());
+
+            Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(http, HttpMethod.Get, "/v1/release/99999999-0000-4000-8000-000000000000")).Code);
+            Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(http, HttpMethod.Get, "/v1/recording/11111111-0000-4000-8000-000000005000?releases=many")).Code);
+            Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(http, HttpMethod.Get, "/v1/recording/11111111-0000-4000-8000-000000005000?genres=maybe")).Code);
+            // Lookups still wait for the whole first build.
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, (await SendAsync(http, HttpMethod.Post, "/v1/lookup", "{}")).Code);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task Status_command_reads_the_running_copy()
     {
         var settings = new Settings { DataFolder = folder.Path, Listen = "127.0.0.1:0", Key = Key };

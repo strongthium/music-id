@@ -112,6 +112,31 @@ Notes:
   keeps `group.first` CC0.
 - `release_meta.cover_art_presence` is also in the derived dump; music-id uses the cover-art tables instead.
 
+### What music-id builds from it
+
+Measured on the export `20261205-002220`, on an 8-core, 16-thread PC with 64 GB of memory:
+
+- `mbdump.tar.bz2` decodes to 26.3 GB. music-id's bzip2 decoder cuts the file at each block's magic number and decodes
+  the blocks on every core: 92 seconds for the whole file (284 MB/s out). On `mbdump-derived.tar.bz2` (2.9 GB out) it
+  takes 10 seconds where `bzip2 -dc` takes 7 minutes, and its output matches `bzip2 -dc` byte for byte.
+- The tables music-id reads end at `mbdump/track`, about 60% of the way into the tar; reading stops there.
+- In the derived dump, `tag` comes after `recording_tag` and `release_group_tag`, so tag names are matched to genres at
+  the end. Tag counts can be negative; only positive ones are kept.
+- `release_label.catalog_number` holds `[none]` for "no catalog number": music-id leaves it out.
+
+| | |
+|---|---|
+| Recordings | 41,250,494 |
+| Releases | 5,986,825 |
+| Tracks | 59,422,336 |
+| Artists | 3,061,239 |
+| Files built | 6.1 GB |
+| Time | 2.3 to 2.7 minutes, most of it decoding mbdump on all 16 threads |
+| Memory at the peak | about 10 GB: 5.5 GB once the tables are read, and at most 7.6 GB in use while the files are put together |
+
+The biggest files are the tracks (1.4 GB), the recordings (1.2 GB), the recordings' MBID index with merged MBIDs
+(0.9 GB) and the strings (0.8 GB, each kept once).
+
 ## AcoustID
 
 ### Where

@@ -1,0 +1,174 @@
+using Strongthium.MusicId.MusicBrainz;
+
+namespace Strongthium.MusicId;
+
+/// <summary>
+/// The recording and release objects of the API, from a MusicBrainz build, in the contract's shape: values that are
+/// missing are left out. The same objects make the answers of /v1/recording, /v1/release and, later, the lookups.
+/// </summary>
+internal static class Answers
+{
+    public const int DefaultReleases = 10;
+    public const int MaxReleases = 100;
+    public const string CoverArtArchive = "https://coverartarchive.org/release/";
+
+    public sealed record Artist(string? Mbid, string Name, string Join);
+
+    public sealed record Genre(string Name, int Count);
+
+    public sealed record Recording(string Mbid, string Title, long? Length, IReadOnlyList<Artist>? Artists, IReadOnlyList<Genre>? Genres);
+
+    public sealed record Group(string Mbid, string? Type, IReadOnlyList<string>? Secondary, string? First);
+
+    public sealed record Track(int Position, string? Number, string? Title, long? Length);
+
+    /// <summary>A track of a release's whole track list: the track, and its recording.</summary>
+    public sealed record ListedTrack(int Position, string? Number, string? Title, long? Length, Recording Recording);
+
+    /// <summary>A medium; <see cref="TrackList"/> only in a release's own answer.</summary>
+    public sealed record Medium(int Position, int Count, string? Format, int Tracks, IReadOnlyList<ListedTrack>? TrackList = null);
+
+    public sealed record Cover(bool? Front, string Url);
+
+    public sealed record Release(
+        string Mbid, string Title, IReadOnlyList<Artist>? Artists, string? Date, string? Country, string? Status, Group? Group,
+        string? Label, string? Catalog, string? Barcode, Medium? Medium, Track? Track, Cover Cover, IReadOnlyList<Genre>? Genres,
+        IReadOnlyList<Medium>? Media = null);
+
+    public sealed record Licenses(string Musicbrainz, string? Genres = null, string? Acoustid = null);
+
+    public sealed record RecordingAnswer(Recording Recording, IReadOnlyList<Release> Releases, Licenses Licenses);
+
+    public sealed record ReleaseAnswer(Release Release, Licenses Licenses);
+
+    public static Licenses LicensesFor(MusicBrainzStore store, bool genres, bool acoustId = false) =>
+        new("CC0-1.0", genres && store.Manifest.Genres ? "CC-BY-NC-SA-3.0" : null, acoustId ? "CC-BY-SA-3.0" : null);
+
+    public static RecordingAnswer ForRecording(MusicBrainzStore store, int recording, bool genres, int releases) =>
+        new(RecordingOf(store, recording, genres), ReleasesOf(store, recording, genres, releases), LicensesFor(store, genres));
+
+    public static ReleaseAnswer ForRelease(MusicBrainzStore store, int release, bool genres) =>
+        new(ReleaseOf(store, release, track: null, genres, wholeTrackList: true), LicensesFor(store, genres));
+
+    public static Recording RecordingOf(MusicBrainzStore store, int index, bool genres)
+    {
+        ref readonly var record = ref store.Recording(index);
+        return new Recording(
+            store.RecordingMbid(index).ToString(),
+            store.Text(record.Name),
+            record.Length == 0 ? null : record.Length,
+            ArtistsOf(store, record.Credit),
+            genres ? GenresOf(store, store.RecordingGenres(index)) : null);
+    }
+
+    /// <summary>The releases a recording is on, most likely first: official, then not a compilation, then earliest,
+    /// then albums; at most <paramref name="limit"/>, each with the medium and track it's on.</summary>
+    public static IReadOnlyList<Release> ReleasesOf(MusicBrainzStore store, int recording, bool genres, int limit)
+    {
+        var official = (byte)Math.Max(0, store.Manifest.Statuses.IndexOf("official"));
+        var album = (byte)Math.Max(0, store.Manifest.PrimaryTypes.IndexOf("album"));
+        var compilationBit = store.Manifest.SecondaryTypes.IndexOf("compilation") is var c and > 0 ? 1u << (c - 1) : 0u;
+
+        // One track for each release: its first.
+        var seen = new Dictionary<uint, uint>();
+        foreach (var track in store.TracksOf(recording))
+        {
+            var release = store.Medium(store.Track(track).Medium).Release;
+            if (!seen.TryGetValue(release, out var kept) || track < kept) seen[release] = track;
+        }
+        return [.. seen
+            .Select(pair =>
+            {
+                ref readonly var release = ref store.Release((int)pair.Key);
+                var group = release.Group == uint.MaxValue ? default : store.Group((int)release.Group);
+                return (Release: pair.Key, Track: pair.Value,
+                    Key: (Official: release.Status == official && official != 0 ? 0 : 1,
+                          Compilation: (group.Secondary & compilationBit) != 0 ? 1 : 0,
+                          Date: release.Date == 0 ? uint.MaxValue : release.Date,
+                          Album: group.Primary == album && album != 0 ? 0 : 1));
+            })
+            .OrderBy(item => item.Key)
+            .ThenBy(item => item.Release)
+            .Take(limit)
+            .Select(item => ReleaseOf(store, (int)item.Release, item.Track, genres, wholeTrackList: false))];
+    }
+
+    public static Release ReleaseOf(MusicBrainzStore store, int index, uint? track, bool genres, bool wholeTrackList)
+    {
+        ref readonly var record = ref store.Release(index);
+        var mbid = store.ReleaseMbid(index).ToString();
+        Group? group = null;
+        IReadOnlyList<Genre>? groupGenres = null;
+        if (record.Group != uint.MaxValue)
+        {
+            ref readonly var g = ref store.Group((int)record.Group);
+            var secondary = store.SecondaryTypeNames(g.Secondary).ToList();
+            group = new Group(store.GroupMbid((int)record.Group).ToString(), store.PrimaryTypeName(g.Primary), secondary.Count > 0 ? secondary : null, MusicBrainzStore.DateText(g.FirstDate)?[..4]);
+            if (genres) groupGenres = GenresOf(store, store.GroupGenres((int)record.Group));
+        }
+
+        Medium? medium = null;
+        Track? on = null;
+        if (track is { } t)
+        {
+            ref readonly var tr = ref store.Track(t);
+            medium = MediumOf(store, tr.Medium, record.MediumCount, null);
+            on = new Track((int)tr.Position, store.TextOrNull(tr.Number), store.TextOrNull(tr.Name), tr.Length == 0 ? null : tr.Length);
+        }
+        List<Medium>? media = null;
+        if (wholeTrackList)
+        {
+            media = [];
+            for (var m = record.MediumFirst; m < record.MediumFirst + record.MediumCount; m++)
+            {
+                var (first, count) = store.MediumTracks(m);
+                var listed = new List<ListedTrack>(count);
+                for (var i = first; i < first + count; i++)
+                {
+                    ref readonly var tr = ref store.Track(i);
+                    listed.Add(new ListedTrack((int)tr.Position, store.TextOrNull(tr.Number), store.TextOrNull(tr.Name), tr.Length == 0 ? null : tr.Length,
+                        RecordingOf(store, (int)tr.Recording, genres: false)));
+                }
+                media.Add(MediumOf(store, m, record.MediumCount, listed));
+            }
+        }
+
+        return new Release(
+            mbid,
+            store.Text(record.Name),
+            ArtistsOf(store, record.Credit),
+            MusicBrainzStore.DateText(record.Date),
+            store.CountryCode(record.Country),
+            store.StatusName(record.Status),
+            group,
+            store.TextOrNull(record.Label),
+            store.TextOrNull(record.Catalog),
+            store.TextOrNull(record.Barcode),
+            medium,
+            on,
+            new Cover(null, CoverArtArchive + mbid + "/front"),
+            groupGenres,
+            media);
+    }
+
+    private static Medium MediumOf(MusicBrainzStore store, long index, int mediumCount, List<ListedTrack>? tracks)
+    {
+        ref readonly var medium = ref store.Medium(index);
+        return new Medium(medium.Position, mediumCount, store.FormatName(medium.Format), (int)medium.TrackCount, tracks);
+    }
+
+    private static IReadOnlyList<Artist>? ArtistsOf(MusicBrainzStore store, uint credit)
+    {
+        var artists = store.Credit(credit).Select(name => new Artist(name.Artist?.ToString(), name.Name, name.Join)).ToList();
+        return artists.Count > 0 ? artists : null;
+    }
+
+    private static IReadOnlyList<Genre>? GenresOf(MusicBrainzStore store, ReadOnlySpan<GenreLink> links)
+    {
+        if (links.IsEmpty) return null;
+        var genres = new List<Genre>(links.Length);
+        foreach (var link in links)
+            if (store.GenreName(link.Genre) is { } name) genres.Add(new Genre(name, link.Count));
+        return genres.Count > 0 ? genres : null;
+    }
+}

@@ -35,9 +35,14 @@ public sealed class ServerState
 {
     private volatile DataStatus data = DataStatus.NotBuilt;
     private volatile Version? updateAvailable;
+    private volatile MusicBrainz.MusicBrainzStore? musicBrainz;
 
     public DataStatus Data { get => data; set => data = value; }
 
     /// <summary>A newer release than the one running, once the daily check has found one.</summary>
     public Version? UpdateAvailable { get => updateAvailable; set => updateAvailable = value; }
+
+    /// <summary>The MusicBrainz build being answered from, once there is one. A request takes a reference to it
+    /// (TryAcquire), so that a build replaced meanwhile stays open until the request has finished.</summary>
+    public MusicBrainz.MusicBrainzStore? MusicBrainz { get => musicBrainz; set => musicBrainz = value; }
 }

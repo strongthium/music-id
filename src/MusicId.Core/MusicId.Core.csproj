@@ -1,9 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Everything of music-id that isn't a window or a web server: for now, finding and downloading the MusicBrainz and
-       AcoustID data sets and checking them. Kept apart so that each program and tests/ can use it. No packages: .NET
-       itself does the downloading, the checksums and the gzip. -->
+  <!-- Everything of music-id that isn't a window or a web server: finding, downloading and checking the MusicBrainz and
+       AcoustID data sets, reading them (bzip2, tar, PostgreSQL COPY), building music-id's own files from them and reading
+       those. Kept apart so that each program and tests/ can use it. No packages: .NET itself does the downloading, the
+       checksums, the gzip and the tar, and bzip2 has a decoder of our own (Dumps/). -->
   <PropertyGroup>
     <RootNamespace>Strongthium.MusicId</RootNamespace>
+    <!-- For reading the built data memory-mapped, as arrays of records, without copying it. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

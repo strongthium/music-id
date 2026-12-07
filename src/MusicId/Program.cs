@@ -7,6 +7,7 @@ using Strongthium.MusicId;
 const string Usage = """
     music-id [serve] [settings]
     music-id status [settings]
+    music-id settings [settings] | refresh [settings]
     music-id service install [settings] | service uninstall [--data <folder>] [--yes]
     music-id about | update [--yes] | help
 
@@ -14,6 +15,8 @@ const string Usage = """
 
       serve              answers on 127.0.0.1:7845 until it's stopped (Ctrl+C, or its service). The default.
       status             the running copy's status: its version, its data, and whether it's ready
+      settings           the settings in use; with settings given, saves them in music-id.json
+      refresh            builds the data from the downloads folder, if there's newer data there, then stops
       service install    sets music-id up as a service that starts with the machine, with the settings given
                          saved in its music-id.json: systemd on Linux (as root), a Windows service (as an
                          administrator)
@@ -25,6 +28,9 @@ const string Usage = """
     first start writes the file with them.
       --data <folder>         the data folder (default: %ProgramData%\music-id on Windows; on Linux
                               /var/lib/music-id as root, ~/.local/share/music-id otherwise)
+      --downloads <folder>    where the downloaded data sets are, as music-id-fetch lays them out, so a
+                              folder music-id-fetch downloads into can be used (default: downloads in the
+                              data folder). --downloads default goes back to that
       --listen <address>      where to answer: 127.0.0.1:7845 (the default), [::1]:7845, localhost:7845, or
                               *:7845 for every address. Anything but this computer needs a key
       --key <key>             an API key of 16 characters or more, which every request then sends in the
@@ -59,7 +65,7 @@ for (var i = 0; i < args.Length; i++)
             case "help" or "--help" or "-h": Console.WriteLine(Usage); return 0;
             case "--yes" or "-y": yes = true; break;
             case "--service": asService = true; break;
-            case "serve" or "status" or "about" or "update" when i == 0: command = args[i]; break;
+            case "serve" or "status" or "settings" or "refresh" or "about" or "update" when i == 0: command = args[i]; break;
             case "service" when i == 0:
                 command = "service";
                 action = i + 1 < args.Length ? args[++i] : null;
@@ -91,6 +97,8 @@ switch (command)
     case "service" when action == "install": return await Installer.InstallAsync(switches);
     case "service": return Installer.Uninstall(switches, yes);
     case "status": return await StatusCommand.RunAsync(StatusSettings());
+    case "settings": return SettingsCommand();
+    case "refresh": return Refresh();
 }
 
 // serve
@@ -118,28 +126,9 @@ return await StartAsync(stopping.Token, Environment.GetEnvironmentVariable("INVO
 
 async Task<int> StartAsync(CancellationToken stop, LogTo log)
 {
-    var data = switches.Data ?? Settings.DefaultDataFolder();
-    Settings settings;
-    try
-    {
-        Directory.CreateDirectory(data);
-        settings = Settings.Load(data);
-        var firstStart = !File.Exists(settings.FilePath);
-        switches.ApplyTo(settings);
-        if (settings.Problem() is { } problem) return Fail(problem, 2);
-        if (firstStart) settings.Save();
-    }
-    catch (SettingsException exception)
-    {
-        return Fail(exception.Message, 2);
-    }
-    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-    {
-        return Fail($"The data folder, {data}, can't be used: {exception.Message}", 1);
-    }
-
-    using var folderLock = FolderLock.TryTake(data);
-    if (folderLock is null) return Fail($"Another music-id is using {data} already, and only one can at a time.", 1);
+    if (LoadSettings(out var settings) is var code and not 0) return code;
+    using var folderLock = FolderLock.TryTake(settings.DataFolder);
+    if (folderLock is null) return Fail($"Another music-id is using {settings.DataFolder} already, and only one can at a time.", 1);
     return await ServeAsync(settings, stop, log);
 }
 
@@ -161,10 +150,13 @@ async Task<int> ServeAsync(Settings settings, CancellationToken stop, LogTo log)
     {
         return 0;
     }
-    logger.LogInformation("music-id {Version} answering on {Url}, with its data in {Data}", Updater.RunningVersion.ToString(4), string.Join(", ", app.Urls), settings.DataFolder);
+    logger.LogInformation("music-id {Version} answering on {Url}, with its data in {Data} and its downloads in {Downloads}", Updater.RunningVersion.ToString(4), string.Join(", ", app.Urls), settings.DataFolder, settings.DownloadsFolder);
+    using var data = new DataManager(settings, state, logger);
+    data.Load();
     if (!state.Data.Ready) logger.LogInformation("Not ready: {Message}", state.Data.Build?.Message);
 
     using var either = CancellationTokenSource.CreateLinkedTokenSource(stop, app.Lifetime.ApplicationStopping);
+    var keeping = data.RunAsync(either.Token);
     try
     {
         await Task.Delay(Timeout.Infinite, either.Token);
@@ -175,6 +167,103 @@ async Task<int> ServeAsync(Settings settings, CancellationToken stop, LogTo log)
     }
     logger.LogInformation("Stopping.");
     await app.StopAsync(CancellationToken.None);
+    await keeping;
+    return 0;
+}
+
+// The settings for serve and refresh: the data folder's file, with the switches on top, written on the first start.
+int LoadSettings(out Settings settings)
+{
+    var data = switches.Data ?? Settings.DefaultDataFolder();
+    settings = null!;
+    try
+    {
+        Directory.CreateDirectory(data);
+        settings = Settings.Load(data);
+        var firstStart = !File.Exists(settings.FilePath);
+        switches.ApplyTo(settings);
+        if (settings.Problem() is { } problem) return Fail(problem, 2);
+        if (firstStart) settings.Save();
+        return 0;
+    }
+    catch (SettingsException exception)
+    {
+        return Fail(exception.Message, 2);
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+    {
+        return Fail($"The data folder, {data}, can't be used: {exception.Message}", 1);
+    }
+}
+
+// settings: what's in use, and with settings given, saves them.
+int SettingsCommand()
+{
+    var folder = switches.Data ?? Settings.DefaultDataFolder();
+    Settings found;
+    try
+    {
+        found = Settings.Load(folder);
+        if (switches.ChangesFile)
+        {
+            switches.ApplyTo(found);
+            if (found.Problem() is { } problem)
+            {
+                Console.Error.WriteLine(problem);
+                return 2;
+            }
+            found.Save();
+            Console.WriteLine($"Saved in {found.FilePath}. A music-id that's running takes them when it starts again.");
+            Console.WriteLine();
+        }
+    }
+    catch (SettingsException exception)
+    {
+        Console.Error.WriteLine(exception.Message);
+        return 2;
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine($"{Path.Combine(folder, Settings.FileName)} can't be {(switches.ChangesFile ? "written" : "read")} here: {exception.Message} The service's data folder needs root, or an administrator.");
+        return 1;
+    }
+    Console.WriteLine($"Data folder    {found.DataFolder}");
+    Console.WriteLine($"Settings file  {found.FilePath}{(File.Exists(found.FilePath) ? "" : " (not written yet: these are the defaults)")}");
+    Console.WriteLine($"Downloads      {found.DownloadsFolder}{(found.Downloads is null ? " (the default)" : "")}");
+    Console.WriteLine($"Listen         {found.Listen}");
+    Console.WriteLine($"API key        {(found.Key is null ? "none" : "set")}");
+    Console.WriteLine($"Refresh days   {Settings.DaysText(found.RefreshDays)} (MusicBrainz; AcoustID daily)");
+    Console.WriteLine($"Auto-update    {(found.AutoUpdate ? "on" : "off")}");
+    return 0;
+}
+
+// refresh: builds from what's downloaded, if it's newer than what's built, then stops.
+int Refresh()
+{
+    if (LoadSettings(out var settings) is var code and not 0) return code;
+    using var folderLock = FolderLock.TryTake(settings.DataFolder);
+    if (folderLock is null)
+    {
+        Console.Error.WriteLine($"A music-id is running with {settings.DataFolder}: it builds newer data by itself, as soon as it's downloaded.");
+        return 1;
+    }
+    using var stopping = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, press) =>
+    {
+        press.Cancel = true;
+        stopping.Cancel();
+    };
+    using var logging = LoggerFactory.Create(builder => ApiServer.ConsoleLog(builder, systemd: false));
+    var logger = logging.CreateLogger("music-id");
+    var state = new ServerState();
+    using var data = new DataManager(settings, state, logger);
+    data.Load();
+    if (data.BuildIfNewer(stopping.Token)) return 0;
+    if (stopping.IsCancellationRequested) return 130;
+    if (state.Data.LastRefresh is { Ok: false }) return 1;
+    Console.WriteLine(state.MusicBrainz is null
+        ? $"There's nothing to build from in {settings.DownloadsFolder} yet."
+        : $"The MusicBrainz data is up to date with {settings.DownloadsFolder}: export {state.MusicBrainz.Manifest.Export}.");
     return 0;
 }
 
