@@ -63,6 +63,7 @@ public static class FingerprintMatcher
 
     [ThreadStatic] static Dictionary<int, int>? hitsScratch;
     [ThreadStatic] static uint[]? valuesScratch;
+    [ThreadStatic] static int[]? countsScratch;
 
     /// <summary>
     /// The tracks matching a fingerprint, best first. <paramref name="duration"/> is the song's length in seconds, or
@@ -85,8 +86,21 @@ public static class FingerprintMatcher
         index.CountHits(terms[..termCount], hits);
         if (hits.Count == 0) return results;
 
-        var counted = new List<(int Doc, int Count, int FingerprintId)>(hits.Count);
-        foreach (var (doc, count) in hits) counted.Add((doc, count, index.FingerprintId(doc)));
+        // Only those that can be among the best MaxCandidates are sorted, which needs their ids: every one counting at least
+        // as many terms as the MaxCandidates-th best. The order of those, and so the result, is the same as sorting them all.
+        int least = int.MinValue;
+        if (hits.Count > MaxCandidates)
+        {
+            var counts = countsScratch is { } c && c.Length >= hits.Count ? c : countsScratch = new int[Math.Max(hits.Count, 1024)];
+            int n = 0;
+            foreach (var count in hits.Values) counts[n++] = count;
+            var span = counts.AsSpan(0, n);
+            span.Sort();
+            least = span[n - MaxCandidates];
+        }
+        var counted = new List<(int Doc, int Count, int FingerprintId)>(Math.Min(hits.Count, 4 * MaxCandidates));
+        foreach (var (doc, count) in hits)
+            if (count >= least) counted.Add((doc, count, index.FingerprintId(doc)));
         counted.Sort((a, b) => a.Count != b.Count ? b.Count.CompareTo(a.Count) : a.FingerprintId.CompareTo(b.FingerprintId));
         hits.Clear();
 
