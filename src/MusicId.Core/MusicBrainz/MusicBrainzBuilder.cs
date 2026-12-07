@@ -49,7 +49,9 @@ public sealed class MusicBrainzBuilder
     // ---- What's kept from the tables, by MusicBrainz id until the end ----
 
     private readonly IdMap artists = new(), credits = new(), labels = new(), mediums = new(), recordings = new(), releases = new(), groups = new();
-    private readonly Column<Gid> artistGids = new(), recordingGids = new(), releaseGids = new(), groupGids = new();
+    private readonly Column<Gid> artistGids = new(), recordingGids = new(), releaseGids = new(), groupGids = new(), trackGids = new();
+    private readonly Column<uint> artistSorts = new();
+    private readonly Column<(int Recording, uint Isrc)> isrcRows = new();
     private readonly Column<RawCreditName> creditNames = new();
     private readonly Column<uint> labelNames = new();
     private readonly Column<RawMedium> mediumRows = new();
@@ -62,17 +64,17 @@ public sealed class MusicBrainzBuilder
     private readonly Column<(int Group, int Type)> secondaryJoins = new();
     private readonly Column<RawTrack> trackRows = new();
     private readonly Column<RawTag> recordingTags = new(), groupTags = new();
-    private readonly Dictionary<int, string> countryCodes = [], formats = [], statuses = [], primaryTypes = [], secondaryTypes = [], tags = [];
+    private readonly Dictionary<int, string> countryCodes = [], formats = [], languages = [], scripts = [], statuses = [], primaryTypes = [], secondaryTypes = [], tags = [];
     private readonly List<string> genres = [];
 
     private record struct RawCreditName(int Credit, int Position, int Artist, uint Name, uint Join);
-    private record struct RawMedium(int Release, int Position, int Format, int TrackCount);
+    private record struct RawMedium(int Release, int Position, int Format, int TrackCount, uint Name);
     private record struct RawRecording(uint Name, int Credit, int Length);
-    private record struct RawRelease(uint Name, int Credit, int Group, int Status, uint Barcode);
+    private record struct RawRelease(uint Name, int Credit, int Group, int Status, uint Barcode, int Language, int Script);
     private record struct RawRedirect(Gid Gid, int NewId);
     private record struct RawEvent(int Release, int Country, uint Date);
     private record struct RawLabel(int Release, int Label, uint Catalog);
-    private record struct RawTrack(int Recording, int Medium, int Position, uint Number, uint Name, int Length);
+    private record struct RawTrack(int Recording, int Medium, int Position, uint Number, uint Name, int Length, int Credit);
     private record struct RawTag(int Entity, int Tag, int Count);
 
     // ---- Reading ----
@@ -81,23 +83,27 @@ public sealed class MusicBrainzBuilder
     public void ReadCore(Stream tar, Action? progress = null) => ReadTables(tar, new Dictionary<string, (int Columns, Action<CopyReader> Row)>
     {
         ["mbdump/iso_3166_1"] = (2, r => countryCodes[r.Int(0)] = Ascii(r.Text(1))),
-        ["mbdump/artist"] = (2, r =>
+        ["mbdump/artist"] = (4, r =>
         {
             artists.Add(r.Int(0));
             artistGids.Add(Gid(r, 1));
+            artistSorts.Add(pool.Add(r.Text(3)));
         }),
         ["mbdump/artist_credit"] = (1, r => credits.Add(r.Int(0))),
         ["mbdump/artist_credit_name"] = (5, r => creditNames.Add(new(r.Int(0), r.Int(1), r.Int(2), pool.Add(r.Text(3)), pool.Add(r.Text(4))))),
+        ["mbdump/isrc"] = (3, r => isrcRows.Add((r.Int(1), pool.Add(r.Text(2))))),
         ["mbdump/genre"] = (3, r => genres.Add(Encoding.UTF8.GetString(r.Text(2)))),
         ["mbdump/label"] = (3, r =>
         {
             labels.Add(r.Int(0));
             labelNames.Add(pool.Add(r.Text(2)));
         }),
+        // ISO 639-3, as taggers write it; the few languages without one keep their ISO 639-2 code.
+        ["mbdump/language"] = (7, r => languages[r.Int(0)] = Ascii(r.IsNull(6) || r.Text(6).IsEmpty ? r.Text(1) : r.Text(6))),
         ["mbdump/medium"] = (8, r =>
         {
             mediums.Add(r.Int(0));
-            mediumRows.Add(new(r.Int(1), r.Int(2), r.Int(3), r.Int(7)));
+            mediumRows.Add(new(r.Int(1), r.Int(2), r.Int(3), r.Int(7), pool.Add(r.Text(4))));
         }),
         ["mbdump/medium_format"] = (2, r => formats[r.Int(0)] = Encoding.UTF8.GetString(r.Text(1))),
         ["mbdump/recording"] = (5, r =>
@@ -111,7 +117,7 @@ public sealed class MusicBrainzBuilder
         {
             releases.Add(r.Int(0));
             releaseGids.Add(Gid(r, 1));
-            releaseRows.Add(new(pool.Add(r.Text(2)), r.Int(3), r.Int(4), r.Int(5), pool.Add(r.Text(9))));
+            releaseRows.Add(new(pool.Add(r.Text(2)), r.Int(3), r.Int(4), r.Int(5), pool.Add(r.Text(9)), r.Int(7), r.Int(8)));
         }),
         ["mbdump/release_country"] = (5, r => events.Add(new(r.Int(0), r.Int(1), Date(r, 2)))),
         ["mbdump/release_unknown_country"] = (4, r => events.Add(new(r.Int(0), 0, Date(r, 1)))),
@@ -128,7 +134,12 @@ public sealed class MusicBrainzBuilder
         // "[none]" is how MusicBrainz says a release has no catalog number.
         ["mbdump/release_label"] = (4, r => releaseLabels.Add(new(r.Int(1), r.Int(2), r.Text(3) is var catalog && catalog.SequenceEqual("[none]"u8) ? 0 : pool.Add(catalog)))),
         ["mbdump/release_status"] = (2, r => statuses[r.Int(0)] = Lower(r.Text(1))),
-        ["mbdump/track"] = (9, r => trackRows.Add(new(r.Int(2), r.Int(3), r.Int(4), pool.Add(r.Text(5)), pool.Add(r.Text(6)), r.Int(8)))),
+        ["mbdump/script"] = (2, r => scripts[r.Int(0)] = Ascii(r.Text(1))),
+        ["mbdump/track"] = (9, r =>
+        {
+            trackGids.Add(Gid(r, 1));
+            trackRows.Add(new(r.Int(2), r.Int(3), r.Int(4), pool.Add(r.Text(5)), pool.Add(r.Text(6)), r.Int(8), r.Int(7)));
+        }),
     }, progress);
 
     /// <summary>Reads the tags from mbdump-derived's tar: the ones that are genres become the genres of recordings and
@@ -223,6 +234,8 @@ public sealed class MusicBrainzBuilder
         var primaryIndex = Names(primaryTypes, manifest.PrimaryTypes);
         var formatIndex = Names(formats, manifest.Formats);
         var secondaryIndex = Names(secondaryTypes, manifest.SecondaryTypes);
+        var languageIndex = Names(Known(languages), manifest.Languages);
+        var scriptIndex = Names(Known(scripts), manifest.Scripts);
         if (manifest.SecondaryTypes.Count > 33) throw new InvalidDataException("MusicBrainz has more secondary types than music-id's files hold.");
         manifest.Countries.Add("");
         var countryIndex = new Dictionary<int, ushort>();
@@ -289,6 +302,8 @@ public sealed class MusicBrainzBuilder
                 Group = group < 0 ? uint.MaxValue : (uint)group,
                 Barcode = row.Barcode,
                 Status = (byte)(statusIndex.TryGetValue(row.Status, out var status) ? status : 0),
+                Language = (ushort)(languageIndex.TryGetValue(row.Language, out var language) ? language : 0),
+                Script = (ushort)(scriptIndex.TryGetValue(row.Script, out var script) ? script : 0),
             };
         }
         releaseRows.Release();
@@ -350,6 +365,7 @@ public sealed class MusicBrainzBuilder
                         Position = (ushort)Math.Clamp(row.Position, 0, ushort.MaxValue),
                         Format = (ushort)(formatIndex.TryGetValue(row.Format, out var format) ? format : 0),
                         TrackCount = (uint)Math.Max(row.TrackCount, 0),
+                        Name = row.Name,
                     };
                 }
             }
@@ -362,6 +378,8 @@ public sealed class MusicBrainzBuilder
         var trackRecords = new TrackRecord[trackOrder.Length];
         var trackRecording = new int[trackOrder.Length];
         var trackTotal = 0;
+        // The tracks' MBIDs, in the same order as tracks.bin, written as they come rather than held.
+        using (var trackGidFile = new GidWriter(Path.Combine(folder, "track-gids.bin")))
         {
             var at = 0;
             for (var m = 0; m < mediumRecords.Length; m++)
@@ -377,6 +395,7 @@ public sealed class MusicBrainzBuilder
                     var recording = recordings.Find(row.Recording);
                     if (recording < 0) continue;
                     trackRecording[at] = recording;
+                    trackGidFile.Add(trackGids[t]);
                     trackRecords[at++] = new TrackRecord
                     {
                         Medium = (uint)m,
@@ -385,6 +404,7 @@ public sealed class MusicBrainzBuilder
                         Number = row.Number,
                         Name = row.Name,
                         Length = (uint)Math.Max(row.Length, 0),
+                        Credit = credits.Find(row.Credit) is var credit and >= 0 ? (uint)credit : uint.MaxValue,
                     };
                     listed++;
                 }
@@ -393,6 +413,7 @@ public sealed class MusicBrainzBuilder
             trackTotal = at;
         }
         trackRows.Release();
+        trackGids.Release();
         // Tracks of recordings that aren't in the export are left out: the arrays are used as far as they're filled.
         Save(folder, "tracks.bin", trackRecords.AsSpan(0, trackTotal));
         Save(folder, "mediums.bin", mediumRecords);
@@ -427,6 +448,7 @@ public sealed class MusicBrainzBuilder
             };
         }
         recordingRows.Release();
+        var recordingIsrcs = Isrcs(recordingRecords);
         Collect();
 
         // Genres: tags whose names are genres, with their votes, most first.
@@ -451,12 +473,16 @@ public sealed class MusicBrainzBuilder
         Save(folder, "recordings.bin", recordingRecords);
         Save(folder, "recording-tracks.bin", MemoryMarshal.Cast<int, uint>(recordingTracks.AsSpan()));
         Save(folder, "recording-genres.bin", recordingGenres);
+        Save(folder, "recording-isrcs.bin", recordingIsrcs);
+        recordingIsrcs = [];
         recordingRecords = [];
         recordingTracks = [];
         Save(folder, "groups.bin", groupRecords);
         Save(folder, "group-gids.bin", groupGids);
         Save(folder, "group-genres.bin", groupGenres);
         Save(folder, "artist-gids.bin", artistGids);
+        Save(folder, "artist-sorts.bin", artistSorts);
+        artistSorts.Release();
         Collect();
 
         // The recordings' MBIDs, merged ones too, sorted for looking up.
@@ -524,6 +550,27 @@ public sealed class MusicBrainzBuilder
         var keys = new int[rows.Count];
         for (var i = 0; i < rows.Count; i++) keys[i] = key(rows[i]);
         return GroupBy(keys, keyCount, out first, out count);
+    }
+
+    /// <summary>The entries of a small table that have a name.</summary>
+    private static Dictionary<int, string> Known(Dictionary<int, string> table) =>
+        table.Where(pair => pair.Value.Length > 0).ToDictionary(pair => pair.Key, pair => pair.Value);
+
+    /// <summary>Each recording's ISRCs, in the order MusicBrainz lists them, placed in its record.</summary>
+    private uint[] Isrcs(RecordingRecord[] records)
+    {
+        var keys = new int[isrcRows.Count];
+        for (var i = 0; i < isrcRows.Count; i++) keys[i] = recordings.Find(isrcRows[i].Recording);
+        var order = GroupBy(keys, recordings.Count, out var first, out var count);
+        var list = new uint[order.Length];
+        for (var i = 0; i < order.Length; i++) list[i] = isrcRows[order[i]].Isrc;
+        for (var r = 0; r < recordings.Count; r++)
+        {
+            records[r].IsrcFirst = (uint)first[r];
+            records[r].IsrcCount = (ushort)Math.Min(count[r], ushort.MaxValue);
+        }
+        isrcRows.Release();
+        return list;
     }
 
     private static GenreLink[] Genres(Column<RawTag> rows, IdMap entities, Dictionary<int, ushort> genreIndex, Action<int, uint, ushort> place)
@@ -634,6 +681,32 @@ internal sealed class Column<T> where T : unmanaged
         public readonly T Current => column[index];
 
         public bool MoveNext() => ++index < column.Count;
+    }
+}
+
+/// <summary>Writes MBIDs to a file one at a time, through a small buffer.</summary>
+internal sealed class GidWriter(string path) : IDisposable
+{
+    private readonly FileStream file = new(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16);
+    private readonly Gid[] buffer = new Gid[1 << 16];
+    private int count;
+
+    public void Add(Gid gid)
+    {
+        buffer[count++] = gid;
+        if (count == buffer.Length) Flush();
+    }
+
+    private void Flush()
+    {
+        file.Write(MemoryMarshal.AsBytes(buffer.AsSpan(0, count)));
+        count = 0;
+    }
+
+    public void Dispose()
+    {
+        Flush();
+        file.Dispose();
     }
 }
 

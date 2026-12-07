@@ -72,7 +72,9 @@ public sealed class MusicBrainzStore : IDisposable
     private readonly MappedArray<MbidEntry> recordingIndex;
     private readonly MappedArray<uint> recordingTracks;
     private readonly MappedArray<GenreLink> recordingGenres;
+    private readonly MappedArray<uint> recordingIsrcs;
     private readonly MappedArray<TrackRecord> tracks;
+    private readonly MappedArray<Gid> trackGids;
     private readonly MappedArray<MediumRecord> mediums;
     private readonly MappedArray<ReleaseRecord> releases;
     private readonly MappedArray<Gid> releaseGids;
@@ -83,6 +85,7 @@ public sealed class MusicBrainzStore : IDisposable
     private readonly MappedArray<CreditRecord> credits;
     private readonly MappedArray<CreditNameRecord> creditNames;
     private readonly MappedArray<Gid> artistGids;
+    private readonly MappedArray<uint> artistSorts;
     private readonly List<IDisposable> files = [];
 
     public MusicBrainzStore(string folder)
@@ -101,7 +104,9 @@ public sealed class MusicBrainzStore : IDisposable
             recordingIndex = Open<MbidEntry>("recording-index.bin");
             recordingTracks = Open<uint>("recording-tracks.bin");
             recordingGenres = Open<GenreLink>("recording-genres.bin");
+            recordingIsrcs = Open<uint>("recording-isrcs.bin");
             tracks = Open<TrackRecord>("tracks.bin");
+            trackGids = Open<Gid>("track-gids.bin");
             mediums = Open<MediumRecord>("mediums.bin");
             releases = Open<ReleaseRecord>("releases.bin");
             releaseGids = Open<Gid>("release-gids.bin");
@@ -112,13 +117,15 @@ public sealed class MusicBrainzStore : IDisposable
             credits = Open<CreditRecord>("credits.bin");
             creditNames = Open<CreditNameRecord>("credit-names.bin");
             artistGids = Open<Gid>("artist-gids.bin");
+            artistSorts = Open<uint>("artist-sorts.bin");
         }
         catch
         {
             Dispose();
             throw;
         }
-        if (recordings.Length != recordingGids.Length || releases.Length != releaseGids.Length || groups.Length != groupGids.Length)
+        if (recordings.Length != recordingGids.Length || releases.Length != releaseGids.Length || groups.Length != groupGids.Length
+            || tracks.Length != trackGids.Length || artistGids.Length != artistSorts.Length)
         {
             Dispose();
             throw new InvalidDataException($"{folder} is damaged: its files don't agree.");
@@ -236,6 +243,8 @@ public sealed class MusicBrainzStore : IDisposable
 
     public ref readonly TrackRecord Track(long index) => ref tracks[index];
 
+    public Guid TrackMbid(long index) => trackGids[index].ToGuid();
+
     /// <summary>The tracks listed on a medium: they run to the next medium's first.</summary>
     public (long First, int Count) MediumTracks(long medium)
     {
@@ -251,6 +260,13 @@ public sealed class MusicBrainzStore : IDisposable
         return recordingTracks.Slice(record.TrackFirst, (int)record.TrackCount);
     }
 
+    /// <summary>A recording's ISRCs.</summary>
+    public IEnumerable<string> Isrcs(int recording)
+    {
+        var record = recordings[recording];
+        for (var i = record.IsrcFirst; i < record.IsrcFirst + record.IsrcCount; i++) yield return Text(recordingIsrcs[i]);
+    }
+
     public ReadOnlySpan<GenreLink> RecordingGenres(int recording)
     {
         ref readonly var record = ref recordings[recording];
@@ -263,16 +279,18 @@ public sealed class MusicBrainzStore : IDisposable
         return groupGenres.Slice(record.GenreFirst, record.GenreCount);
     }
 
-    /// <summary>An artist credit's names, in order: the artist's MBID (none when the artist isn't there), the name as
-    /// credited, and what joins it to the next.</summary>
-    public IEnumerable<(Guid? Artist, string Name, string Join)> Credit(uint credit)
+    /// <summary>An artist credit's names, in order: the artist's MBID and sort name (none when the artist isn't there),
+    /// the name as credited, and what joins it to the next.</summary>
+    public IEnumerable<(Guid? Artist, string? SortName, string Name, string Join)> Credit(uint credit)
     {
         if (credit == uint.MaxValue || credit >= credits.Length) yield break;
         var record = credits[credit];
         for (var i = record.NameFirst; i < record.NameFirst + record.NameCount; i++)
         {
             var name = creditNames[i];
-            yield return (name.Artist == uint.MaxValue ? null : artistGids[name.Artist].ToGuid(), Text(name.Name), Text(name.Join));
+            yield return name.Artist == uint.MaxValue
+                ? (null, null, Text(name.Name), Text(name.Join))
+                : (artistGids[name.Artist].ToGuid(), TextOrNull(artistSorts[name.Artist]), Text(name.Name), Text(name.Join));
         }
     }
 
@@ -295,6 +313,10 @@ public sealed class MusicBrainzStore : IDisposable
     public string? CountryCode(ushort country) => Name(Manifest.Countries, country);
 
     public string? GenreName(ushort genre) => Name(Manifest.GenreNames, genre);
+
+    public string? LanguageCode(ushort language) => Name(Manifest.Languages, language);
+
+    public string? ScriptCode(ushort script) => Name(Manifest.Scripts, script);
 
     public IEnumerable<string> SecondaryTypeNames(uint bits)
     {

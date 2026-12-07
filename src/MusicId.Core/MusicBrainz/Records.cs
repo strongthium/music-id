@@ -43,7 +43,8 @@ public struct RecordingRecord
     public uint TrackCount;
     public uint GenreFirst;    // into recording-genres.bin
     public ushort GenreCount;
-    public ushort Reserved;
+    public ushort IsrcCount;
+    public uint IsrcFirst;     // into recording-isrcs.bin, which lists strings
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -55,6 +56,7 @@ public struct TrackRecord
     public uint Number;        // string
     public uint Name;          // string
     public uint Length;        // milliseconds; 0 when it isn't known
+    public uint Credit;        // the track's own artist credit, which can differ from its recording's
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -65,6 +67,7 @@ public struct MediumRecord
     public uint TrackCount;    // how many tracks MusicBrainz says it has
     public ushort Position;
     public ushort Format;      // into the manifest's formats; 0 when it isn't known
+    public uint Name;          // string: the disc's own title, such as "Bonus"
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -82,6 +85,8 @@ public struct ReleaseRecord
     public ushort Country;     // into the manifest's countries; 0 for none
     public byte Status;        // into the manifest's statuses; 0 for none
     public byte Flags;
+    public ushort Language;    // into the manifest's languages; 0 for none
+    public ushort Script;      // into the manifest's scripts; 0 for none
     public ushort Reserved;
 }
 
@@ -121,7 +126,7 @@ public struct GenreLink
 /// <summary>What a MusicBrainz build holds, written last, so a folder without one isn't a finished build.</summary>
 public sealed class Manifest
 {
-    public const int CurrentFormat = 1;
+    public const int CurrentFormat = 2;
     public const string FileName = "manifest.json";
 
     public int FormatVersion { get; set; } = CurrentFormat;
@@ -141,4 +146,8 @@ public sealed class Manifest
     public List<string> Formats { get; set; } = [];
     public List<string> Countries { get; set; } = [];
     public List<string> GenreNames { get; set; } = [];
+    /// <summary>ISO 639-3 codes, such as eng.</summary>
+    public List<string> Languages { get; set; } = [];
+    /// <summary>ISO 15924 codes, such as Latn.</summary>
+    public List<string> Scripts { get; set; } = [];
 }

@@ -54,22 +54,30 @@ first: official, not a compilation, earliest; `?releases=n` for more or fewer), 
 with its whole track list (`media`, each with its `track_list`). `?genres=false` leaves genres out. Each answer's
 `licenses` names the license of each part it holds.
 
+Answers carry what a tagger writes: the recording's ISRCs; each artist's sort name; the release's language (ISO 639-3)
+and script (ISO 15924); a disc's own title, when it has one; and the track's own MBID and artists, which can differ from
+the recording's.
+
 ```json
 {
   "recording": {
     "mbid": "11111111-0000-4000-8000-000000005000", "title": "Song One", "length": 215000,
-    "artists": [ { "mbid": "aaaaaaaa-0000-4000-8000-000000000001", "name": "Ada Band", "join": "" } ],
-    "genres": [ { "name": "pop", "count": 5 }, { "name": "rock", "count": 3 } ]
+    "artists": [ { "mbid": "aaaaaaaa-0000-4000-8000-000000000001", "name": "Ada Band", "join": "", "sort_name": "Ada Band" } ],
+    "genres": [ { "name": "pop", "count": 5 }, { "name": "rock", "count": 3 } ],
+    "isrcs": [ "GBAAA9700001", "USAAA0500001" ]
   },
   "releases": [
     {
       "mbid": "22222222-0000-4000-8000-000000000100", "title": "First Album",
-      "artists": [ { "mbid": "aaaaaaaa-0000-4000-8000-000000000001", "name": "Ada Band", "join": "" } ],
-      "date": "1997-05-21", "country": "GB", "status": "official",
+      "artists": [ { "mbid": "aaaaaaaa-0000-4000-8000-000000000001", "name": "Ada Band", "join": "", "sort_name": "Ada Band" } ],
+      "date": "1997-05-21", "country": "GB", "status": "official", "language": "eng", "script": "Latn",
       "group": { "mbid": "33333333-0000-4000-8000-000000000010", "type": "album", "first": "1997" },
       "label": "Made-Up Records", "catalog": "MU-001", "barcode": "0123456789012",
       "medium": { "position": 1, "count": 2, "format": "CD", "tracks": 2 },
-      "track": { "position": 1, "number": "1", "title": "Song One", "length": 214000 },
+      "track": {
+        "position": 1, "number": "1", "title": "Song One", "length": 214000, "mbid": "77777777-0000-4000-8000-000000009001",
+        "artists": [ { "mbid": "aaaaaaaa-0000-4000-8000-000000000001", "name": "Ada Band", "join": "", "sort_name": "Ada Band" } ]
+      },
       "cover": { "url": "https://coverartarchive.org/release/22222222-0000-4000-8000-000000000100/front" },
       "genres": [ { "name": "rock", "count": 12 } ]
     }
@@ -195,7 +203,7 @@ What's in the files, and how they're laid out, is written down in [docs/data-not
 - music-id: x64 Linux or Windows, with the [ASP.NET Core Runtime 10](https://dotnet.microsoft.com/download/dotnet/10.0)
   or a later one, and on Linux OpenSSL 3. It needs the ASP.NET Core Runtime rather than the plain .NET one because its
   web server, Kestrel, comes with it: that way the program brings no packages of its own, and is 0.4 MB.
-  Building the MusicBrainz data takes about 10 GB of memory for 2 to 3 minutes on an 8-core PC, and 6.1 GB of disk for
+  Building the MusicBrainz data takes about 11 GB of memory for about 3 minutes on an 8-core PC, and 7.7 GB of disk for
   the data built (twice that while a new export is built beside the one in use), besides the downloads.
 - music-id-fetch.exe: Windows 10 or 11 on an x64 PC, with the
   [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) or a later one.

@@ -162,12 +162,19 @@ public sealed class ServerTests : IAsyncLifetime
             Assert.Equal(215000, recording.GetProperty("length").GetInt64());
             Assert.Equal("Ada Band", recording.GetProperty("artists")[0].GetProperty("name").GetString());
             Assert.Equal("pop", recording.GetProperty("genres")[0].GetProperty("name").GetString());
+            Assert.Equal("Ada Band", recording.GetProperty("artists")[0].GetProperty("sort_name").GetString());
+            Assert.Equal("GBAAA9700001", recording.GetProperty("isrcs")[0].GetString());
             var release = json.GetProperty("releases")[0];
             Assert.Equal("22222222-0000-4000-8000-000000000100", release.GetProperty("mbid").GetString());
             Assert.Equal("album", release.GetProperty("group").GetProperty("type").GetString());
             Assert.False(release.GetProperty("group").TryGetProperty("secondary", out _)); // missing values are left out
             Assert.Equal(1, release.GetProperty("medium").GetProperty("position").GetInt32());
             Assert.Equal("1", release.GetProperty("track").GetProperty("number").GetString());
+            Assert.Equal("77777777-0000-4000-8000-000000009001", release.GetProperty("track").GetProperty("mbid").GetString());
+            Assert.Equal("Ada Band", release.GetProperty("track").GetProperty("artists")[0].GetProperty("name").GetString());
+            Assert.Equal("eng", release.GetProperty("language").GetString());
+            Assert.Equal("Latn", release.GetProperty("script").GetString());
+            Assert.False(release.GetProperty("medium").TryGetProperty("title", out _));
             Assert.False(release.GetProperty("cover").TryGetProperty("front", out _));
             Assert.False(release.TryGetProperty("media", out _));
             Assert.Equal("CC0-1.0", json.GetProperty("licenses").GetProperty("musicbrainz").GetString());
@@ -187,6 +194,8 @@ public sealed class ServerTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.OK, releaseCode);
             var media = whole.GetProperty("release").GetProperty("media");
             Assert.Equal(2, media.GetArrayLength());
+            Assert.Equal("Bonus", media[1].GetProperty("title").GetString());
+            Assert.Equal("77777777-0000-4000-8000-000000009002", media[0].GetProperty("track_list")[1].GetProperty("mbid").GetString());
             Assert.Equal("Song Two\twith a tab", media[0].GetProperty("track_list")[1].GetProperty("title").GetString());
             Assert.Equal("11111111-0000-4000-8000-000000005001", media[0].GetProperty("track_list")[1].GetProperty("recording").GetProperty("mbid").GetString());
 

@@ -64,12 +64,12 @@ Core dump (`mbdump.tar.bz2`, CC0). Columns music-id reads are in **bold**.
 |---|---|
 | `area` | **id**, gid, **name**, type, edits_pending, last_updated, begin/end date (6), ended, comment |
 | `iso_3166_1` | **area**, **code** |
-| `artist` | **id**, **gid**, **name**, sort_name, begin/end date (6), type, area, gender, comment, edits_pending, last_updated, ended, begin_area, end_area |
+| `artist` | **id**, **gid**, **name**, **sort_name**, begin/end date (6), type, area, gender, comment, edits_pending, last_updated, ended, begin_area, end_area |
 | `artist_credit` | **id**, **name**, artist_count, ref_count, created, edits_pending, gid |
 | `artist_credit_name` | **artist_credit**, **position**, **artist**, **name**, **join_phrase** |
 | `recording` | **id**, **gid**, **name**, **artist_credit**, **length**, comment, edits_pending, last_updated, video |
 | `recording_gid_redirect` | **gid**, **new_id**, created |
-| `release` | **id**, **gid**, **name**, **artist_credit**, **release_group**, **status**, packaging, language, script, **barcode**, comment, edits_pending, quality, last_updated |
+| `release` | **id**, **gid**, **name**, **artist_credit**, **release_group**, **status**, packaging, **language**, **script**, **barcode**, comment, edits_pending, quality, last_updated |
 | `release_gid_redirect` | **gid**, **new_id**, created |
 | `release_country` | **release**, **country**, **date_year**, **date_month**, **date_day** |
 | `release_unknown_country` | **release**, **date_year**, **date_month**, **date_day** |
@@ -80,10 +80,13 @@ Core dump (`mbdump.tar.bz2`, CC0). Columns music-id reads are in **bold**.
 | `release_group_primary_type` | **id**, **name**, parent, child_order, description, gid |
 | `release_group_secondary_type` | **id**, **name**, parent, child_order, description, gid |
 | `release_group_secondary_type_join` | **release_group**, **secondary_type**, created |
-| `medium` | **id**, **release**, **position**, **format**, name, edits_pending, last_updated, **track_count**, gid |
+| `medium` | **id**, **release**, **position**, **format**, **name**, edits_pending, last_updated, **track_count**, gid |
 | `medium_format` | **id**, **name**, parent, child_order, year, has_discids, description, gid |
-| `track` | id, gid, **recording**, **medium**, **position**, **number**, **name**, artist_credit, **length**, edits_pending, last_updated, is_data_track |
+| `track` | id, **gid**, **recording**, **medium**, **position**, **number**, **name**, **artist_credit**, **length**, edits_pending, last_updated, is_data_track |
 | `genre` | id, gid, **name**, comment, edits_pending, last_updated |
+| `isrc` | id, **recording**, **isrc**, source, edits_pending, created |
+| `language` | **id**, **iso_code_2t**, iso_code_2b, iso_code_1, name, frequency, **iso_code_3** |
+| `script` | **id**, **iso_code**, iso_number, name, frequency |
 
 Derived dump (`mbdump-derived.tar.bz2`, CC BY-NC-SA 3.0 US):
 
@@ -111,6 +114,10 @@ Notes:
   music-id works it out from the earliest `release_country` / `release_unknown_country` date of its releases. That
   keeps `group.first` CC0.
 - `release_meta.cover_art_presence` is also in the derived dump; music-id uses the cover-art tables instead.
+- A release's language is given as its ISO 639-3 code (`eng`), as taggers write it. The few languages without one give
+  their ISO 639-2 code, and one with neither is left out. Its script is the ISO 15924 code (`Latn`).
+- A track has its own MBID and its own artist credit, which can differ from its recording's (a live track credited
+  to a guest, say). Taggers write both, so music-id keeps both.
 
 ### What music-id builds from it
 
@@ -130,12 +137,13 @@ Measured on the export `20261205-002220`, on an 8-core, 16-thread PC with 64 GB 
 | Releases | 5,986,825 |
 | Tracks | 59,422,336 |
 | Artists | 3,061,239 |
-| Files built | 6.1 GB |
-| Time | 2.3 to 2.7 minutes, most of it decoding mbdump on all 16 threads |
-| Memory at the peak | about 10 GB: 5.5 GB once the tables are read, and at most 7.6 GB in use while the files are put together |
+| Files built | 7.7 GB |
+| Time | 3.0 minutes, most of it decoding mbdump on all 16 threads |
+| Memory at the peak | 11.1 GB (the working set) |
 
-The biggest files are the tracks (1.4 GB), the recordings (1.2 GB), the recordings' MBID index with merged MBIDs
-(0.9 GB) and the strings (0.8 GB, each kept once).
+The biggest files are the tracks (1.6 GB), the recordings (1.3 GB), the tracks' MBIDs (0.9 GB), the recordings' MBID
+index with merged MBIDs (0.9 GB) and the strings (0.9 GB, each kept once). The ISRCs (6.7 million) and the artists' sort
+names add under 0.1 GB beside their strings.
 
 ## AcoustID
 

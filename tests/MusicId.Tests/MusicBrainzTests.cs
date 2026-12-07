@@ -30,6 +30,8 @@ public sealed class MusicBrainzTests
         Assert.Equal(["", "official", "bootleg"], manifest.Statuses);
         Assert.Equal(["", "GB", "US"], manifest.Countries);
         Assert.Equal(["", "pop", "rock"], manifest.GenreNames);
+        Assert.Equal(["", "eng", "deu"], manifest.Languages); // a language with no ISO code is left out
+        Assert.Equal(["", "Latn", "Jpan"], manifest.Scripts);
     }
 
     [Fact]
@@ -54,7 +56,9 @@ public sealed class MusicBrainzTests
         Assert.Equal(SongOne.ToString(), answer.Recording.Mbid);
         Assert.Equal("Song One", answer.Recording.Title);
         Assert.Equal(215000, answer.Recording.Length);
-        Assert.Equal([new Answers.Artist("aaaaaaaa-0000-4000-8000-000000000001", "Ada Band", "")], answer.Recording.Artists!);
+        Assert.Equal([new Answers.Artist("aaaaaaaa-0000-4000-8000-000000000001", "Ada Band", "", "Ada Band")], answer.Recording.Artists!);
+        // Its ISRCs, but not one for a recording that isn't in the export.
+        Assert.Equal(["GBAAA9700001", "USAAA0500001"], answer.Recording.Isrcs!);
         // Votes for pop and rock, most first; "favourite" is a tag that isn't a genre.
         Assert.Equal([new Answers.Genre("pop", 5), new Answers.Genre("rock", 3)], answer.Recording.Genres!);
 
@@ -65,12 +69,16 @@ public sealed class MusicBrainzTests
         Assert.Equal("1997-05-21", album.Date);
         Assert.Equal("GB", album.Country);
         Assert.Equal("official", album.Status);
+        Assert.Equal("eng", album.Language);
+        Assert.Equal("Latn", album.Script);
         Assert.Equal(new Answers.Group("33333333-0000-4000-8000-000000000010", "album", null, "1997"), album.Group);
         Assert.Equal("Made-Up Records", album.Label);
         Assert.Equal("MU-001", album.Catalog);
         Assert.Equal("0123456789012", album.Barcode);
         Assert.Equal(new Answers.Medium(1, 2, "CD", 2), album.Medium);
-        Assert.Equal(new Answers.Track(1, "1", "Song One", 214000), album.Track);
+        Assert.Equal("77777777-0000-4000-8000-000000009001", album.Track!.Mbid);
+        Assert.Equal((1, "1", "Song One", 214000L), (album.Track.Position, album.Track.Number, album.Track.Title, album.Track.Length!.Value));
+        Assert.Equal(answer.Recording.Artists, album.Track.Artists!);
         Assert.Equal($"https://coverartarchive.org/release/{FirstAlbum}/front", album.Cover.Url);
         Assert.Null(album.Cover.Front);
         Assert.Equal([new Answers.Genre("rock", 12)], album.Genres!);
@@ -80,6 +88,7 @@ public sealed class MusicBrainzTests
         Assert.Equal(["compilation"], compilation.Group!.Secondary!);
         Assert.Equal("2005", compilation.Date);
         Assert.Equal("US", compilation.Country);
+        Assert.Equal("deu", compilation.Language);
         Assert.Null(compilation.Catalog); // [none]
         Assert.Null(compilation.Label);
         Assert.Null(compilation.Barcode);
@@ -91,6 +100,10 @@ public sealed class MusicBrainzTests
         Assert.Null(bootleg.Barcode); // an empty barcode
         Assert.Null(bootleg.Medium!.Format);
         Assert.Equal("A1", bootleg.Track!.Number);
+        Assert.Null(bootleg.Language);
+        Assert.Null(bootleg.Script);
+        // The live track is credited to both artists, though its recording is credited to the band alone.
+        Assert.Equal(["Ada Band", "Bea Singer"], bootleg.Track.Artists!.Select(artist => artist.Name));
 
         Assert.Equal(new Answers.Licenses("CC0-1.0", "CC-BY-NC-SA-3.0"), answer.Licenses);
     }
@@ -105,8 +118,9 @@ public sealed class MusicBrainzTests
         Assert.Null(song.Length);
         Assert.Null(song.Genres); // its only tag has a negative count
         Assert.Equal(
-            [new Answers.Artist("aaaaaaaa-0000-4000-8000-000000000001", "Ada Band", " feat. "), new Answers.Artist("aaaaaaaa-0000-4000-8000-000000000002", "Bea Singer", "")],
+            [new Answers.Artist("aaaaaaaa-0000-4000-8000-000000000001", "Ada Band", " feat. ", "Ada Band"), new Answers.Artist("aaaaaaaa-0000-4000-8000-000000000002", "Bea Singer", "", "Singer, Bea")],
             song.Artists!);
+        Assert.Equal(["GBAAA9700002"], song.Isrcs!);
     }
 
     [Fact]
@@ -135,6 +149,10 @@ public sealed class MusicBrainzTests
         Assert.Equal([(1, "Song One"), (2, "Song Two\twith a tab")], media[0].TrackList!.Select(track => (track.Position, track.Title!)));
         Assert.Equal(SongTwo.ToString(), media[0].TrackList![1].Recording.Mbid);
         Assert.Equal(["Song Two\twith a tab"], media[1].TrackList!.Select(track => track.Title!));
+        Assert.Null(media[0].Title);
+        Assert.Equal("Bonus", media[1].Title);
+        Assert.Equal(["77777777-0000-4000-8000-000000009001", "77777777-0000-4000-8000-000000009002"], media[0].TrackList!.Select(track => track.Mbid));
+        Assert.Equal(media[0].TrackList![1].Recording.Artists, media[0].TrackList![1].Artists!);
     }
 
     [Fact]

@@ -12,26 +12,29 @@ internal static class Answers
     public const int MaxReleases = 100;
     public const string CoverArtArchive = "https://coverartarchive.org/release/";
 
-    public sealed record Artist(string? Mbid, string Name, string Join);
+    /// <summary>A name of an artist credit. <see cref="SortName"/> is the artist's own, such as "Singer, Bea".</summary>
+    public sealed record Artist(string? Mbid, string Name, string Join, string? SortName = null);
 
     public sealed record Genre(string Name, int Count);
 
-    public sealed record Recording(string Mbid, string Title, long? Length, IReadOnlyList<Artist>? Artists, IReadOnlyList<Genre>? Genres);
+    public sealed record Recording(string Mbid, string Title, long? Length, IReadOnlyList<Artist>? Artists, IReadOnlyList<Genre>? Genres, IReadOnlyList<string>? Isrcs = null);
 
     public sealed record Group(string Mbid, string? Type, IReadOnlyList<string>? Secondary, string? First);
 
-    public sealed record Track(int Position, string? Number, string? Title, long? Length);
+    /// <summary>A track: its own MBID, and its own artists, which can differ from its recording's.</summary>
+    public sealed record Track(int Position, string? Number, string? Title, long? Length, string? Mbid = null, IReadOnlyList<Artist>? Artists = null);
 
     /// <summary>A track of a release's whole track list: the track, and its recording.</summary>
-    public sealed record ListedTrack(int Position, string? Number, string? Title, long? Length, Recording Recording);
+    public sealed record ListedTrack(int Position, string? Number, string? Title, long? Length, string Mbid, IReadOnlyList<Artist>? Artists, Recording Recording);
 
-    /// <summary>A medium; <see cref="TrackList"/> only in a release's own answer.</summary>
-    public sealed record Medium(int Position, int Count, string? Format, int Tracks, IReadOnlyList<ListedTrack>? TrackList = null);
+    /// <summary>A medium, with its own title when it has one (a disc subtitle); <see cref="TrackList"/> only in a release's
+    /// own answer.</summary>
+    public sealed record Medium(int Position, int Count, string? Format, int Tracks, string? Title = null, IReadOnlyList<ListedTrack>? TrackList = null);
 
     public sealed record Cover(bool? Front, string Url);
 
     public sealed record Release(
-        string Mbid, string Title, IReadOnlyList<Artist>? Artists, string? Date, string? Country, string? Status, Group? Group,
+        string Mbid, string Title, IReadOnlyList<Artist>? Artists, string? Date, string? Country, string? Status, string? Language, string? Script, Group? Group,
         string? Label, string? Catalog, string? Barcode, Medium? Medium, Track? Track, Cover Cover, IReadOnlyList<Genre>? Genres,
         IReadOnlyList<Medium>? Media = null);
 
@@ -58,7 +61,8 @@ internal static class Answers
             store.Text(record.Name),
             record.Length == 0 ? null : record.Length,
             ArtistsOf(store, record.Credit),
-            genres ? GenresOf(store, store.RecordingGenres(index)) : null);
+            genres ? GenresOf(store, store.RecordingGenres(index)) : null,
+            store.Isrcs(index).ToList() is { Count: > 0 } isrcs ? isrcs : null);
     }
 
     /// <summary>The releases a recording is on, most likely first: official, then not a compilation, then earliest,
@@ -113,7 +117,7 @@ internal static class Answers
         {
             ref readonly var tr = ref store.Track(t);
             medium = MediumOf(store, tr.Medium, record.MediumCount, null);
-            on = new Track((int)tr.Position, store.TextOrNull(tr.Number), store.TextOrNull(tr.Name), tr.Length == 0 ? null : tr.Length);
+            on = new Track((int)tr.Position, store.TextOrNull(tr.Number), store.TextOrNull(tr.Name), tr.Length == 0 ? null : tr.Length, store.TrackMbid(t).ToString(), ArtistsOf(store, tr.Credit));
         }
         List<Medium>? media = null;
         if (wholeTrackList)
@@ -127,6 +131,7 @@ internal static class Answers
                 {
                     ref readonly var tr = ref store.Track(i);
                     listed.Add(new ListedTrack((int)tr.Position, store.TextOrNull(tr.Number), store.TextOrNull(tr.Name), tr.Length == 0 ? null : tr.Length,
+                        store.TrackMbid(i).ToString(), ArtistsOf(store, tr.Credit),
                         RecordingOf(store, (int)tr.Recording, genres: false)));
                 }
                 media.Add(MediumOf(store, m, record.MediumCount, listed));
@@ -140,6 +145,8 @@ internal static class Answers
             MusicBrainzStore.DateText(record.Date),
             store.CountryCode(record.Country),
             store.StatusName(record.Status),
+            store.LanguageCode(record.Language),
+            store.ScriptCode(record.Script),
             group,
             store.TextOrNull(record.Label),
             store.TextOrNull(record.Catalog),
@@ -154,12 +161,12 @@ internal static class Answers
     private static Medium MediumOf(MusicBrainzStore store, long index, int mediumCount, List<ListedTrack>? tracks)
     {
         ref readonly var medium = ref store.Medium(index);
-        return new Medium(medium.Position, mediumCount, store.FormatName(medium.Format), (int)medium.TrackCount, tracks);
+        return new Medium(medium.Position, mediumCount, store.FormatName(medium.Format), (int)medium.TrackCount, store.TextOrNull(medium.Name), tracks);
     }
 
     private static IReadOnlyList<Artist>? ArtistsOf(MusicBrainzStore store, uint credit)
     {
-        var artists = store.Credit(credit).Select(name => new Artist(name.Artist?.ToString(), name.Name, name.Join)).ToList();
+        var artists = store.Credit(credit).Select(name => new Artist(name.Artist?.ToString(), name.Name, name.Join, name.SortName)).ToList();
         return artists.Count > 0 ? artists : null;
     }
 
