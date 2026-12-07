@@ -261,9 +261,9 @@ int Refresh()
     if (data.BuildIfNewer(stopping.Token)) return 0;
     if (stopping.IsCancellationRequested) return 130;
     if (state.Data.LastRefresh is { Ok: false }) return 1;
-    Console.WriteLine(state.MusicBrainz is null
+    Console.WriteLine(state.MusicBrainz is null && state.AcoustId is null
         ? $"There's nothing to build from in {settings.DownloadsFolder} yet."
-        : $"The MusicBrainz data is up to date with {settings.DownloadsFolder}: export {state.MusicBrainz.Manifest.Export}.");
+        : $"The data is up to date with {settings.DownloadsFolder}: MusicBrainz export {state.MusicBrainz?.Manifest.Export ?? "(none)"}, AcoustID through {(state.AcoustId is { } a ? a.Manifest.Through.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "(none)")}.");
     return 0;
 }
 

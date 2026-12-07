@@ -11,8 +11,8 @@
 A free, open-source server that identifies songs from their acoustic fingerprint (Chromaprint, `fpcalc`) or their
 artist, title and album, with MusicBrainz and AcoustID data kept on your own machine. It is being built. What works
 today: **music-id-fetch**, which downloads the data the server uses, and **music-id**, the server itself, which runs,
-installs itself as a service, builds its MusicBrainz data and answers recordings and releases by MBID. It doesn't build
-the AcoustID data or answer fingerprint lookups and searches yet.
+installs itself as a service, builds its MusicBrainz and AcoustID data and answers recordings and releases by MBID.
+It doesn't answer fingerprint lookups and searches yet.
 
 ## music-id, the server
 
@@ -196,6 +196,11 @@ CC BY-NC-SA data is for non-commercial use (MetaBrainz licenses it for commercia
 and that what's made from the data is shared under the same license. Using the data within its licenses is up to you.
 music-id isn't made by, or connected with, the MetaBrainz Foundation or AcoustID.
 
+AcoustID's days are replayed as they're downloaded, in order, into music-id's own tables: every fingerprint, track and
+link AcoustID has published, with merges and disabled links, kept in about 14 bits a value instead of 32 and checked as
+it's written. Fingerprints of AcoustIDs that link to MusicBrainz are indexed for lookups, matched and scored as AcoustID
+does; the rest are kept, so a link added later finds them. A replay that's stopped continues where it stopped.
+
 What's in the files, and how they're laid out, is written down in [docs/data-notes.md](docs/data-notes.md).
 
 ## Needs
@@ -205,6 +210,9 @@ What's in the files, and how they're laid out, is written down in [docs/data-not
   web server, Kestrel, comes with it: that way the program brings no packages of its own, and is 0.4 MB.
   Building the MusicBrainz data takes about 11 GB of memory for about 3 minutes on an 8-core PC, and 7.7 GB of disk for
   the data built (twice that while a new export is built beside the one in use), besides the downloads.
+  Replaying all of AcoustID (5,588 days, 408 GB of files) is expected to take about an hour on the same PC, and about
+  175 GB of disk (about 200 GB at the peak, while the index is built), besides the downloads; measured so far on its
+  first week.
 - music-id-fetch.exe: Windows 10 or 11 on an x64 PC, with the
   [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) or a later one.
 - music-id-fetch for Linux: x64 Linux with the [.NET 10 Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) or a

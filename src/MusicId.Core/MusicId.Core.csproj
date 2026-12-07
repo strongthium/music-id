@@ -12,4 +12,9 @@
   <ItemGroup>
     <InternalsVisibleTo Include="MusicId.Tests" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- The fingerprint codec's probability table, measured once on real fingerprints (see AcoustId/FingerprintCodec.cs). -->
+    <EmbeddedResource Include="AcoustId\fingerprint-model.bin" LogicalName="fingerprint-model.bin" />
+  </ItemGroup>
 </Project>

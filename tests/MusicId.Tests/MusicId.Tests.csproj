@@ -6,6 +6,8 @@
     <OutputType>Exe</OutputType>
     <RootNamespace>Strongthium.MusicId.Tests</RootNamespace>
     <IsPackable>false</IsPackable>
+    <!-- For reading the index's bit lists through a pointer, as the store does. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

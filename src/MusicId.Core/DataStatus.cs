@@ -36,6 +36,7 @@ public sealed class ServerState
     private volatile DataStatus data = DataStatus.NotBuilt;
     private volatile Version? updateAvailable;
     private volatile MusicBrainz.MusicBrainzStore? musicBrainz;
+    private volatile AcoustId.AcoustIdStore? acoustId;
 
     public DataStatus Data { get => data; set => data = value; }
 
@@ -45,4 +46,7 @@ public sealed class ServerState
     /// <summary>The MusicBrainz build being answered from, once there is one. A request takes a reference to it
     /// (TryAcquire), so that a build replaced meanwhile stays open until the request has finished.</summary>
     public MusicBrainz.MusicBrainzStore? MusicBrainz { get => musicBrainz; set => musicBrainz = value; }
+
+    /// <summary>The AcoustID index being searched, once there is one, taken by a request in the same way.</summary>
+    public AcoustId.AcoustIdStore? AcoustId { get => acoustId; set => acoustId = value; }
 }

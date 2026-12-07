@@ -230,17 +230,75 @@ Compressed, all days through 2026-12-05:
 AcoustID's own figures for 2026-12-06: 77.1 million AcoustIDs, 95.2 million fingerprints, 23.6 million AcoustIDs
 linked to 22.5 million recordings.
 
+### Every day replayed
+
+Measured on 2026-12-07 by replaying `track`, `track_fingerprint` and `track_mbid` for all 5,588 days, 2011-08-19 to
+2026-12-05 (6 minutes). The 2011, 2016 and 2026 files all have the record shapes shown above.
+
+| | Count |
+|---|---|
+| Fingerprints (`track_fingerprint` rows) | 95,222,388, as AcoustID's own figure |
+| … naming a merged track | 5 |
+| … moved to another track by a later row | 0 |
+| Merged tracks (`new_id`) | 947,381, with 4 chains (a merge into a track merged itself) |
+| Link keys (`track_mbid`) | 28,752,385 |
+| … written again later | 1,218,929: 67,826 disabled later, 177 enabled again |
+| … on a merged track | 99 |
+| Enabled links, after merges | 26,971,769, on 23,626,329 AcoustIDs, as AcoustID's figure |
+| Tracks with fingerprints | 76,153,216 |
+| **Fingerprints on a linked AcoustID** | **38,586,918 (40.5%)** |
+| Fingerprints per AcoustID | 1: 64.9 M; 2–4: 10.4 M; 5–19: 763 k; 20+: 30.9 k; at most 595 |
+
+So when tracks are merged, AcoustID moves their fingerprints to the surviving track without writing new
+`track_fingerprint` rows. The few that still name a merged track, and links on merged tracks, are followed to the
+surviving track when the index is built.
+
 ### What this means for building
 
-- A fingerprint's track comes from `track_fingerprint`, not from the fingerprint record. So the small tables can be
-  replayed first (about 5 GB), to learn which fingerprints belong to linked tracks, before the 408 GB of fingerprint
-  files are read once and only those fingerprints kept.
-- Links are often added later to old tracks (4,406 rows on the sample day). A fingerprint that wasn't kept can't be
-  recovered without reading its day's file again.
-- Track merges don't show in the sample: `track` has no `new_id` and no row was updated. Whether merges appear as new
-  `track_fingerprint` rows for older fingerprints is still to be seen.
-- Not yet checked: whether the 2011 files use the same record shapes (in 2011 AcoustID's fingerprint table still named
-  its track).
+- A fingerprint's track comes from `track_fingerprint`, not from the fingerprint record, and links are often added
+  years later to old tracks (4,406 rows on the sample day). So music-id keeps every fingerprint, and indexes only those
+  of AcoustIDs that link to MusicBrainz. A link added later finds its fingerprints still there.
+- Merges and disabled links are applied when the index is built, from the newest row of each key, so a day's files can
+  be applied again (after a stop) with the same result.
+
+### What music-id builds from it
+
+The replay rolls every day into music-id's own tables, keeping the newest row of each key, and nothing else is lost
+but older versions of rows, the JSON text and parts of a second:
+
+- `acoustid/state/`: every track (with its merge and creation time), every fingerprint (its track, submission count,
+  song length, creation times and place in the archive) and every link (submission count, created, updated, disabled),
+  indexed by AcoustID's own ids;
+- `acoustid/archive/`: every fingerprint's values, in about 14 bits a value instead of 32. Each is decoded again and
+  compared value by value before it's written, and a mismatch stops the build. The codec's probability table was
+  measured once on 43,785 fingerprints of 2011, 2016 and 2026, and ships in the program;
+- `acoustid/index/`: the fingerprints of AcoustIDs with at least one enabled link (after merges), with each one's
+  query terms (as AcoustID takes them) in Elias-Fano lists, and the AcoustIDs and recordings they link to.
+
+The replay saves its progress after each batch of about 4 GB of files and continues from there after a stop. The index
+is built again after each replay, beside the one in use.
+
+Matching follows AcoustID's: the same 120 query terms, up to 20 candidates sharing more than a tenth of the best one's
+terms, songs within 7 seconds of the asked duration, the same score (best alignment within 80 values, bit errors over
+the overlap, scaled down for fingerprints with few distinct values), above 0.4. It's written in C# from the behaviour of
+AcoustID's PostgreSQL functions, including their quirks.
+
+Measured on AcoustID's first 7 days (2011-08-19 to 2011-08-25, 9.9 GB, the heaviest), on the same 16-thread PC:
+
+| | |
+|---|---|
+| Fingerprints | 2,317,843, of which 1,183,372 (51%) on a linked AcoustID |
+| Time | 1.8 minutes: 1.4 replaying (about 7 GB of files a minute), 0.3 indexing |
+| Archive | 3.7 GB, 1,606 bytes a fingerprint |
+| Tables (`state/`) | 1.3 GB, most of it room for the ids still to come |
+| Index | 738 MB: lists 375 MB (2.6 bytes per term), list lengths 268 MB (fixed), the rest 94 MB |
+| Memory at the peak | 5.3 GB, while indexing |
+| Lookups | 2,000 fingerprints of 2011-08-22: each linked one finds itself, scoring 1.000, and 0.909 or more with a bit wrong in a third of its values. Median 0.4 ms, 99th percentile 2.0 ms |
+
+Fingerprints in some early days run to hours: one took more than 64 KB encoded. The archive allows up to 1 MB each.
+
+For all 5,588 days this suggests about an hour of replay and 10 minutes of indexing, 153 GB of archive, 7 GB of
+tables, an index of about 15 GB (38.6 million fingerprints), and 28 GB of temporary files while indexing.
 
 ## Licenses
 
