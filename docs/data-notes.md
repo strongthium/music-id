@@ -305,8 +305,20 @@ index format 1 (linked AcoustIDs only):
 
 Fingerprints in some early days run to hours: one took more than 64 KB encoded. The archive allows up to 1 MB each.
 
-For all 5,588 days this suggests about an hour of replay and 10 minutes of indexing, 153 GB of archive, 7 GB of
-tables, an index of about 15 GB (38.6 million fingerprints), and 28 GB of temporary files while indexing.
+All 5,588 days (2011-08-19 to 2026-12-05, 407.8 GB of files), replayed onto a hard disk and indexed with format 2
+(every fingerprint), measured on 2026-12-07:
+
+| | |
+|---|---|
+| Fingerprints | 95,222,388, on 76,153,226 AcoustIDs; 26,971,769 links |
+| Time | 2 h 40 min replaying; 54 minutes indexing (35 reading the archive in order, 18 writing the lists) |
+| Archive | 154.1 GB |
+| Tables (`state/`) | 7.3 GB |
+| Index | 36.1 GB: lists 30.9 GB (11.4 billion terms, 2.7 bytes each), docs 2.3 GB, AcoustIDs 2.1 GB, links 0.5 GB, list lengths 0.3 GB |
+| Memory at the peak | 38.5 GB, while indexing |
+| Lookups | 54 songs fingerprinted with Chromaprint's `fpcalc` from a music library: each found, with a recording of the file's own title first for 53 of them, scoring 0.90 to 1.0. Over HTTP with the index on a hard disk: median 10 ms once read into memory, about 1 s before |
+
+Every fingerprint the lookups matched decodes to exactly the values in AcoustID's own files, and scores the same.
 
 ## Licenses
 
