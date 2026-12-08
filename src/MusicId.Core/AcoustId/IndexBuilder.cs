@@ -117,14 +117,15 @@ internal static class IndexBuilder
         var manifest = tables.Manifest(through, 0);
         long universe = tables.Docs.Length;
         tables = null;
+        GC.Collect();   // the tables are written: give their memory back before the lists need it
 
         var postings = TermIndex.Write(output, universe, bucket =>
         {
-            var raw = new byte[6 << 16];
+            // Sized once: the bucket's entries, those of docs no longer searched included.
+            var raw = new byte[6 * (current.BaseTerms.Entries(bucket) + (current.PatchTerms?.Entries(bucket) ?? 0))];
             int n = 0;
             void Add(int key, ReadOnlySpan<int> docs, long offset)
             {
-                if (raw.Length < (n + docs.Length) * 6L) Array.Resize(ref raw, (int)Math.Min(Array.MaxLength, Math.Max((n + docs.Length) * 6L, raw.Length * 2L)));
                 foreach (var doc in docs)
                     if (map[offset + doc] is var to and >= 0) TermIndex.PutEntry(raw, n++, to, key);
             }

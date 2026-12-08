@@ -329,7 +329,8 @@ keeps its downloads, and for its own newer version, to GitHub, once a day. music
   3.2 minutes and 14 GB of memory at its peak, for 9 GB of data (twice that while a new export is built beside the one
   in use). Replaying all of AcoustID (5,588 days, 408 GB of files) took 2 hours 40 minutes, and indexing it 54 minutes
   and 38.5 GB of memory at its peak, for 198 GB of data (and another 36 GB while a new index is built beside the one in
-  use). All of that is besides the downloads, 431 GB. Lookups take about 10 ms once the index they read is in memory;
+  use). After that, a new AcoustID day patches the index in about 15 seconds. All of that is besides the downloads,
+  431 GB. Lookups take about 10 ms once the index they read is in memory;
   from a hard disk, the first ones wait for the disk. See [The data](docs/the-data.md#how-big-and-how-long).
 - music-id-fetch.exe: Windows 10 or 11 on an x64 PC, with the
   [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) or a later one.

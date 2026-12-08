@@ -79,6 +79,15 @@ internal sealed unsafe class TermIndex : IDisposable
         return list.AsSpan(0, n);
     }
 
+    /// <summary>How many entries a bucket's lists hold in all, from their lengths alone.</summary>
+    public long Entries(int bucket)
+    {
+        long entries = 0;
+        long position = directory[2 * bucket * BlocksPerBucket], end = directory[2 * (bucket + 1) * BlocksPerBucket];
+        while (position < end) entries += ReadCount(ref position);
+        return entries;
+    }
+
     int ReadCount(ref long position)
     {
         int n = 0;
@@ -156,6 +165,10 @@ internal sealed unsafe class TermIndex : IDisposable
                 countBytes += k.Length;
                 entries += n;
             }
+            encoded = null!;
+            // Each wave leaves large buffers behind; collected now, they don't pile up into many gigabytes before the
+            // runtime gets round to them.
+            GC.Collect();
             progress?.Invoke((double)(first + count) / Buckets);
         }
         dir[2 * Blocks] = countBytes;

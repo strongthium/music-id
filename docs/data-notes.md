@@ -339,6 +339,13 @@ All 5,588 days (2011-08-19 to 2026-12-05, 407.8 GB of files), replayed onto a ha
 
 Every fingerprint the lookups matched decodes to exactly the values in AcoustID's own files, and scores the same.
 
+The patch, measured on 2026-12-08 with the same data: an index built through 2026-12-04 (40.6 minutes onto an SSD),
+patched with 2026-12-05 (15,236 new fingerprints, 11,587 AcoustIDs and 6,608 links touched) in 2.5 seconds after the
+replay's tables were open (8 more), using 5.5 GB at its peak; the patch is 184 MB. 654 lookups (the 54 songs, and 300
+stored fingerprints, whole and with bits wrong) answered the same from it as from the index built through 2026-12-05.
+Warm, a lookup took 3.2 ms with the patch and 3.1 ms without. Merged, it gave the very files of that index, all
+11,412,418,233 terms, in 8.6 minutes, with 22.7 GB of memory at the peak. Adding the patch tables to an index built
+before them took 42 seconds.
 ## Licenses
 
 Each project's own words: the `COPYING` file inside each MusicBrainz export file, MusicBrainz's
