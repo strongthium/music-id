@@ -44,7 +44,7 @@ public sealed class ServerTests : IAsyncLifetime
     [Fact]
     public void Submitted_tags_leave_out_what_wasnt_sent()
     {
-        var tags = new AcoustId.SubmittedTags("Song", "Ada Band", "First Album", null, 3, 0, 1997) { Submissions = 4 };
+        var tags = new AcoustId.SubmittedTags(" Song ", "Ada Band", "First Album", "", 3, 0, 1997) { Submissions = 4 };
         var json = System.Text.Json.JsonSerializer.Serialize(new Lookups.Result(0.9, "fingerprint", "aaaaaaaa-0000-4000-8000-000000000001", null, [],
             Lookups.Submitted.From(tags)), Api.Json);
         Assert.Contains("\"submitted\":{\"title\":\"Song\",\"artist\":\"AdaBand\",\"album\":\"FirstAlbum\",\"track\":3,\"year\":1997,\"submissions\":4}", json.Replace(" ", "").Replace("\n", "").Replace("\r", ""));

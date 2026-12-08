@@ -8,9 +8,9 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Strongthium.MusicId.AcoustId;
 
-/// <summary>Tags someone sent with a fingerprint (AcoustID's <c>meta</c>): what their own files said. Nobody checks
-/// them. Numbers that weren't given are 0.</summary>
-public sealed record SubmittedTags(string? Title, string? Artist, string? Album, string? AlbumArtist, int Track, int Disc, int Year)
+/// <summary>Tags someone sent with a fingerprint (AcoustID's <c>meta</c>): what their own files said, exactly as sent.
+/// Nobody checks them. What wasn't sent is null.</summary>
+public sealed record SubmittedTags(string? Title, string? Artist, string? Album, string? AlbumArtist, long? Track, long? Disc, long? Year)
 {
     /// <summary>How many submissions gave these tags for the AcoustID; set when the tags are given for one.</summary>
     public int Submissions { get; init; }
@@ -40,6 +40,7 @@ public struct TrackMetaRecord
     public int Meta;
     public int Count;
     public uint Created;
+    public uint Updated;
 }
 
 /// <summary>An index track's tags: where they are in the tag archive (0 for none), and how often they were given.</summary>
@@ -86,15 +87,15 @@ public static class TagArchive
             Varint(into, (uint)length);
             if (length > 0) into.Advance(Encoding.UTF8.GetBytes(text, into.GetSpan(length - 1)));
         }
-        Varint(into, (uint)Math.Max(0, tags.Track));
-        Varint(into, (uint)Math.Max(0, tags.Disc));
-        Varint(into, (uint)Math.Max(0, tags.Year));
+        // A number as given, zigzagged, plus one: 0 is one that wasn't sent.
+        foreach (var number in (ReadOnlySpan<long?>)[tags.Track, tags.Disc, tags.Year])
+            Varint(into, number is { } n ? ((ulong)(n << 1) ^ (ulong)(n >> 63)) + 1 : 0);
         Varint(into, created);
     }
 
-    static void Varint(ArrayBufferWriter<byte> into, uint value)
+    static void Varint(ArrayBufferWriter<byte> into, ulong value)
     {
-        var span = into.GetSpan(5);
+        var span = into.GetSpan(10);
         int n = 0;
         for (; value >= 0x80; value >>= 7) span[n++] = (byte)(value | 0x80);
         span[n++] = (byte)value;
@@ -112,9 +113,15 @@ public static class TagArchive
             texts[i] = length == 0 ? null : Encoding.UTF8.GetString(block.Slice(at, length - 1));
             at += Math.Max(0, length - 1);
         }
-        int track = (int)Read(block, ref at), disc = (int)Read(block, ref at), year = (int)Read(block, ref at);
-        created = withCreated ? Read(block, ref at) : 0;
-        return new SubmittedTags(texts[0], texts[1], texts[2], texts[3], track, disc, year);
+        // Blocks of 1.0.0.3 (without creation times) kept numbers above 0 as they were, and 0 for none.
+        var numbers = new long?[3];
+        for (int i = 0; i < 3; i++)
+        {
+            ulong value = Read(block, ref at);
+            numbers[i] = value == 0 ? null : withCreated ? (long)((value - 1) >> 1) ^ -(long)((value - 1) & 1) : (long)value;
+        }
+        created = withCreated ? (uint)Read(block, ref at) : 0;
+        return new SubmittedTags(texts[0], texts[1], texts[2], texts[3], numbers[0], numbers[1], numbers[2]);
     }
 
     static void Skip(ReadOnlySpan<byte> block, ref int at, bool withCreated)
@@ -127,14 +134,14 @@ public static class TagArchive
         for (int i = withCreated ? 0 : 1; i < 4; i++) Read(block, ref at);
     }
 
-    static uint Read(ReadOnlySpan<byte> block, ref int at)
+    static ulong Read(ReadOnlySpan<byte> block, ref int at)
     {
-        uint value = 0;
+        ulong value = 0;
         for (int shift = 0; ; shift += 7)
         {
-            if (at >= block.Length || shift > 28) throw new InvalidDataException("A block of submitted tags is damaged.");
+            if (at >= block.Length || shift > 63) throw new InvalidDataException("A block of submitted tags is damaged.");
             byte b = block[at++];
-            value |= (uint)(b & 0x7F) << shift;
+            value |= (ulong)(b & 0x7F) << shift;
             if (b < 0x80) return value;
         }
     }

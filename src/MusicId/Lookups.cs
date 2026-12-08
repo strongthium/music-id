@@ -33,9 +33,13 @@ internal static class Lookups
     /// files said, unchecked. Missing values are left out.</summary>
     public sealed record Submitted(string? Title, string? Artist, string? Album, string? AlbumArtist, int? Track, int? Disc, int? Year, int Submissions)
     {
+        /// <summary>The tags tidied for an answer: text without the spaces around it, and numbers from 1 up.</summary>
         public static Submitted? From(SubmittedTags? tags) => tags is null ? null
-            : new(tags.Title, tags.Artist, tags.Album, tags.AlbumArtist, tags.Track > 0 ? tags.Track : null, tags.Disc > 0 ? tags.Disc : null,
-                tags.Year > 0 ? tags.Year : null, tags.Submissions);
+            : new(Tidy(tags.Title), Tidy(tags.Artist), Tidy(tags.Album), Tidy(tags.AlbumArtist), Count(tags.Track), Count(tags.Disc), Count(tags.Year), tags.Submissions);
+
+        static string? Tidy(string? text) => text?.Trim() is { Length: > 0 } trimmed ? trimmed : null;
+
+        static int? Count(long? number) => number is > 0 and <= int.MaxValue ? (int)number : null;
     }
 
     public sealed record ResultsAnswer(IReadOnlyList<Result> Results, Answers.Licenses Licenses);

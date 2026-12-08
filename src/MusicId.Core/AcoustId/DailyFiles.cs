@@ -110,7 +110,7 @@ public static class DailyFiles
 }
 
 /// <summary>A row of <c>track</c>: an AcoustID. <see cref="NewId"/> is set when it was merged into another.</summary>
-public record struct TrackRow(int Id, Guid Gid, int NewId, uint Created)
+public record struct TrackRow(int Id, Guid Gid, int NewId, uint Created, uint Updated = 0)
 {
     public static TrackRow Parse(ReadOnlySpan<byte> line)
     {
@@ -125,6 +125,7 @@ public record struct TrackRow(int Id, Guid Gid, int NewId, uint Created)
             else if (name.SequenceEqual("gid"u8)) row.Gid = DailyFiles.ReadGuid(ref reader);
             else if (name.SequenceEqual("new_id"u8)) row.NewId = reader.TokenType == JsonTokenType.Null ? 0 : reader.GetInt32();
             else if (name.SequenceEqual("created"u8)) row.Created = DailyFiles.Seconds(reader.ValueSpan);
+            else if (name.SequenceEqual("updated"u8)) row.Updated = reader.TokenType == JsonTokenType.Null ? 0 : DailyFiles.Seconds(reader.ValueSpan);
             else reader.Skip();
         }
         return row;
@@ -132,7 +133,7 @@ public record struct TrackRow(int Id, Guid Gid, int NewId, uint Created)
 }
 
 /// <summary>A row of <c>track_fingerprint</c>: which track a fingerprint belongs to.</summary>
-public record struct TrackFingerprintRow(int TrackId, int FingerprintId, int SubmissionCount, uint Created)
+public record struct TrackFingerprintRow(int TrackId, int FingerprintId, int SubmissionCount, uint Created, uint Updated = 0)
 {
     public static TrackFingerprintRow Parse(ReadOnlySpan<byte> line)
     {
@@ -147,6 +148,7 @@ public record struct TrackFingerprintRow(int TrackId, int FingerprintId, int Sub
             else if (name.SequenceEqual("fingerprint_id"u8)) row.FingerprintId = reader.GetInt32();
             else if (name.SequenceEqual("submission_count"u8)) row.SubmissionCount = reader.GetInt32();
             else if (name.SequenceEqual("created"u8)) row.Created = DailyFiles.Seconds(reader.ValueSpan);
+            else if (name.SequenceEqual("updated"u8)) row.Updated = reader.TokenType == JsonTokenType.Null ? 0 : DailyFiles.Seconds(reader.ValueSpan);
             else reader.Skip();
         }
         return row;
@@ -215,7 +217,8 @@ public record struct MetaRow(int Id, SubmittedTags Tags, uint Created)
 {
     public static MetaRow Parse(ReadOnlySpan<byte> line)
     {
-        int id = 0, track = 0, disc = 0, year = 0;
+        int id = 0;
+        long? track = null, disc = null, year = null;
         uint created = 0;
         string? title = null, artist = null, album = null, albumArtist = null;
         var reader = new Utf8JsonReader(line);
@@ -238,16 +241,15 @@ public record struct MetaRow(int Id, SubmittedTags Tags, uint Created)
         return new MetaRow(id, new SubmittedTags(title, artist, album, albumArtist, track, disc, year), created);
     }
 
-    static string? Text(ref Utf8JsonReader reader) =>
-        reader.TokenType == JsonTokenType.String && reader.GetString() is { Length: > 0 } text ? text.Trim() is { Length: > 0 } trimmed ? trimmed : null : null;
+    // As sent: answers tidy them (Lookups.Submitted).
+    static string? Text(ref Utf8JsonReader reader) => reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
 
-    // Numbers people typed: out of range ones are dropped.
-    static int Number(ref Utf8JsonReader reader) =>
-        reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var n) && n > 0 ? n : 0;
+    static long? Number(ref Utf8JsonReader reader) =>
+        reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out var n) ? n : null;
 }
 
 /// <summary>A row of <c>track_meta</c>: how many submissions gave a set of tags for an AcoustID.</summary>
-public record struct TrackMetaRow(int TrackId, int MetaId, int SubmissionCount, uint Created)
+public record struct TrackMetaRow(int TrackId, int MetaId, int SubmissionCount, uint Created, uint Updated = 0)
 {
     public static TrackMetaRow Parse(ReadOnlySpan<byte> line)
     {
@@ -261,6 +263,7 @@ public record struct TrackMetaRow(int TrackId, int MetaId, int SubmissionCount, 
             if (name.SequenceEqual("track_id"u8)) row.TrackId = reader.GetInt32();
             else if (name.SequenceEqual("meta_id"u8)) row.MetaId = reader.GetInt32();
             else if (name.SequenceEqual("submission_count"u8)) row.SubmissionCount = reader.GetInt32();
+            else if (name.SequenceEqual("updated"u8)) row.Updated = reader.TokenType == JsonTokenType.Null ? 0 : DailyFiles.Seconds(reader.ValueSpan);
             else if (name.SequenceEqual("created"u8)) row.Created = DailyFiles.Seconds(reader.ValueSpan);
             else reader.Skip();
         }
