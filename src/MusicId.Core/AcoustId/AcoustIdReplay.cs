@@ -3,10 +3,17 @@ using System.Text.Json;
 
 namespace Strongthium.MusicId.AcoustId;
 
-/// <summary>How far the replay has got, saved after each batch of days in <c>state/progress.json</c>.</summary>
-public sealed record ReplayProgress(int Format, string Codec, DateOnly? Through, long Links)
+/// <summary>How far the replay has got, saved after each batch of days in <c>state/progress.json</c>.
+/// <see cref="TagsFrom"/> is the first day replayed with its submitted tags (an older music-id left them out), and
+/// <see cref="TagsCaughtUp"/> how far the days before it have had theirs read since; <see cref="TagSegment"/> and
+/// <see cref="TagLength"/> are where the tag archive ended at the save.</summary>
+public sealed record ReplayProgress(int Format, string Codec, DateOnly? Through, long Links,
+    DateOnly? TagsFrom = null, DateOnly? TagsCaughtUp = null, int TagSegment = 0, long TagLength = 0)
 {
     public const int CurrentFormat = 1;
+
+    /// <summary>Whether every day replayed has had its tags read.</summary>
+    public bool TagsComplete => Through is null || TagsFrom == DailyFiles.FirstDay || (TagsFrom is { } from && TagsCaughtUp >= from.AddDays(-1));
 }
 
 /// <summary>What the replay is doing, for the status.</summary>
@@ -18,6 +25,8 @@ public sealed record ReplayStep(DateOnly Day, double Fraction, string Message);
 /// <item><c>state/tracks.bin</c>, <c>fingerprints.bin</c> and <c>links.bin</c>: every track, fingerprint and link,
 /// with their merges, submission counts, creation times and disabled flags, indexed by AcoustID's ids;</item>
 /// <item><c>archive/</c>: every fingerprint's values, encoded and checked (<see cref="Archive"/>);</item>
+/// <item><c>tags/</c>, <c>state/meta-locations.bin</c> and <c>track-tags.bin</c>: the tags sent with fingerprints
+/// (<see cref="TagArchive"/>), where each is, and each AcoustID's most submitted tags (<see cref="TrackTags"/>);</item>
 /// <item><c>state/changes/</c>: the ids each batch of days touched (<see cref="AcoustIdChanges"/>), so the index can be brought
 /// up to date from them.</item>
 /// </list>
@@ -35,6 +44,11 @@ public sealed class AcoustIdReplay : IDisposable
     readonly RecordFile<TrackState> tracks;
     readonly RecordFile<FingerprintState> fingerprints;
     readonly RecordFile<LinkState> links;
+    readonly RecordFile<TrackTags> trackTags;
+    readonly RecordFile<ulong> metaLocations;
+    readonly TagArchiveWriter tagWriter;
+    readonly string tagFolder;
+    DateOnly? tagsFrom, tagsCaughtUp;
     /// <summary>Each link's place in links.bin, by its key: made when a day is first replayed, since only that needs
     /// it, and a patch or roll-in that only reads the tables doesn't spend the time and memory.</summary>
     Dictionary<(int Track, ulong Hi, ulong Lo), int>? linkIndex;
@@ -60,10 +74,20 @@ public sealed class AcoustIdReplay : IDisposable
             throw new InvalidDataException("The AcoustID tables were written by a different version of music-id. Delete the acoustid folder to replay from the start.");
         through = saved?.Through;
         linkCount = saved?.Links ?? 0;
+        tagsFrom = saved?.TagsFrom;
+        tagsCaughtUp = saved?.TagsCaughtUp;
 
         tracks = new RecordFile<TrackState>(Path.Combine(stateFolder, "tracks.bin"));
         fingerprints = new RecordFile<FingerprintState>(Path.Combine(stateFolder, "fingerprints.bin"));
         links = new RecordFile<LinkState>(Path.Combine(stateFolder, "links.bin"));
+        trackTags = new RecordFile<TrackTags>(Path.Combine(stateFolder, "track-tags.bin"));
+        metaLocations = new RecordFile<ulong>(Path.Combine(stateFolder, "meta-locations.bin"));
+        tagFolder = Path.Combine(folder, "tags");
+        tagWriter = new TagArchiveWriter(tagFolder, saved?.TagSegment ?? 0, saved?.TagLength ?? 0, (meta, location) =>
+        {
+            metaLocations.EnsureCapacity(meta);
+            metaLocations[meta] = location;
+        });
 
         // Segments are never reopened: one left by a stopped replay may end in a part written after the last save.
         nextSegment = Archive.Segments(archiveFolder).DefaultIfEmpty(0).Max();
@@ -88,6 +112,7 @@ public sealed class AcoustIdReplay : IDisposable
         var days = DailyFiles.Find(downloads, through, until);
         if (days.Count == 0) return 0;
         long total = days.Sum(day => new FileInfo(day.File("fingerprint")).Length), done = 0;
+        tagsFrom ??= days[0].Day;
 
         int start = 0;
         while (start < days.Count)
@@ -244,8 +269,68 @@ public sealed class AcoustIdReplay : IDisposable
         }
     }
 
+    /// <summary>
+    /// Reads the tags of the days replayed before tags were kept (<see cref="ReplayProgress.TagsFrom"/>), from the
+    /// first day on. Which tags are an AcoustID's best doesn't depend on the order rows come in, so these older days
+    /// can come after newer ones. What changes isn't saved as changes: the index takes all its tags again afterwards
+    /// (<see cref="IndexTables.AddTags"/>). Returns how many days it read; progress is saved every 100 days.
+    /// </summary>
+    public int CatchUpTags(string downloads, IProgress<ReplayStep>? progress = null, CancellationToken cancel = default)
+    {
+        if (through is not DateOnly last) return 0;
+        // Tags kept by none of the days replayed: all of them are to read.
+        tagsFrom ??= last.AddDays(1);
+        var from = tagsFrom.Value;
+        if (from <= DailyFiles.FirstDay || tagsCaughtUp >= from.AddDays(-1)) return 0;
+        var days = DailyFiles.Find(downloads, tagsCaughtUp ?? DailyFiles.FirstDay.AddDays(-1), from.AddDays(-1));
+        long total = days.Sum(day => TagBytes(day)), done = 0;
+        for (int i = 0; i < days.Count; i++)
+        {
+            ApplyTags(days[i], null, cancel);
+            done += TagBytes(days[i]);
+            progress?.Report(new ReplayStep(days[i].Day, total == 0 ? 1 : (double)done / total,
+                string.Create(CultureInfo.InvariantCulture, $"Reading the tags of the days replayed before: {days[i].Day:yyyy-MM-dd} ({100.0 * done / Math.Max(1, total):0.0}% of {total / 1e9:0.#} GB)")));
+            if (i % 100 == 99 || i == days.Count - 1)
+            {
+                tagsCaughtUp = days[i].Day;
+                Save(last);
+            }
+        }
+        return days.Count;
+    }
+
+    static long TagBytes(AcoustIdDay day) =>
+        (File.Exists(day.File("meta")) ? new FileInfo(day.File("meta")).Length : 0) + (File.Exists(day.File("track_meta")) ? new FileInfo(day.File("track_meta")).Length : 0);
+
+    /// <summary>Whether every day replayed has had its tags read.</summary>
+    public bool TagsComplete => new ReplayProgress(1, "", through, 0, tagsFrom, tagsCaughtUp).TagsComplete;
+
+    /// <summary>A day's tags: each <c>meta</c> row into the archive, then each <c>track_meta</c> row into its AcoustID's
+    /// best, which <paramref name="touched"/> gets when it changes. A day without them is skipped.</summary>
+    void ApplyTags(AcoustIdDay day, List<int>? touched, CancellationToken cancel)
+    {
+        if (File.Exists(day.File("meta")))
+            DailyFiles.ReadLines(day.File("meta"), line =>
+            {
+                var row = MetaRow.Parse(line.Span);
+                if (row.Id > 0) tagWriter.Add(row.Id, row.Tags);
+            }, cancel);
+        if (File.Exists(day.File("track_meta")))
+            DailyFiles.ReadLines(day.File("track_meta"), line =>
+            {
+                var row = TrackMetaRow.Parse(line.Span);
+                if (row.TrackId <= 0 || row.MetaId <= 0) return;
+                trackTags.EnsureCapacity(row.TrackId);
+                ref var best = ref trackTags[row.TrackId];
+                if (!best.BeatenBy(row.MetaId, row.SubmissionCount)) return;
+                best = new TrackTags { Meta = row.MetaId, Count = row.SubmissionCount };
+                touched?.Add(row.TrackId);
+            }, cancel);
+    }
+
     void ApplySmallTables(AcoustIdDay day, List<int> tracksTouched, List<int> fingerprintsTouched, List<int> linksTouched, CancellationToken cancel)
     {
+        ApplyTags(day, tracksTouched, cancel);
         DailyFiles.ReadLines(day.File("track"), line =>
         {
             var row = TrackRow.Parse(line.Span);
@@ -303,12 +388,16 @@ public sealed class AcoustIdReplay : IDisposable
     void Save(DateOnly day)
     {
         foreach (var writer in writers) writer.Flush();
+        tagWriter.Flush();
         tracks.Flush();
         fingerprints.Flush();
         links.Flush();
+        trackTags.Flush();
+        metaLocations.Flush();
         through = day;
         var path = ProgressPath(folder);
-        File.WriteAllText(path + ".new", JsonSerializer.Serialize(new ReplayProgress(ReplayProgress.CurrentFormat, codec.Id, day, linkCount), Json.Options));
+        File.WriteAllText(path + ".new", JsonSerializer.Serialize(new ReplayProgress(ReplayProgress.CurrentFormat, codec.Id, day, linkCount,
+            tagsFrom, tagsCaughtUp, tagWriter.Segment, tagWriter.Length), Json.Options));
         File.Move(path + ".new", path, overwrite: true);
     }
 
@@ -317,15 +406,21 @@ public sealed class AcoustIdReplay : IDisposable
     internal RecordFile<FingerprintState> Fingerprints => fingerprints;
     internal RecordFile<LinkState> Links => links;
     internal long LinkCount => linkCount;
+    internal RecordFile<TrackTags> TrackTagTable => trackTags;
+    internal RecordFile<ulong> MetaLocations => metaLocations;
+    internal string TagFolder => tagFolder;
     internal string ArchiveFolder => archiveFolder;
     internal FingerprintCodec Codec => codec;
 
     public void Dispose()
     {
         foreach (var writer in writers) writer.Dispose();
+        tagWriter.Dispose();
         tracks.Dispose();
         fingerprints.Dispose();
         links.Dispose();
+        trackTags.Dispose();
+        metaLocations.Dispose();
     }
 
     internal static class Json

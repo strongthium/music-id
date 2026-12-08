@@ -110,6 +110,24 @@ internal static class IndexRoll
         using (var to = new FileStream(Path.Combine(output, "links.bin"), FileMode.Append, FileAccess.Write, FileShare.None, 1 << 20))
             foreach (var piece in Pieces<IndexLink>(Path.Combine(patchFolder, "links.bin")))
                 to.Write(MemoryMarshal.AsBytes(piece.Span));
+        // tags.bin: the index's tags, then the patch's; none for an index or patch made before tags were kept.
+        using (var to = Create(Path.Combine(output, IndexTables.TagsFile)))
+        {
+            foreach (var (folder, count) in new[] { (baseFolder, baseTracks), (patchFolder, patch.PatchTracks) })
+            {
+                var path = Path.Combine(folder, IndexTables.TagsFile);
+                long written = 0;
+                if (File.Exists(path) && new FileInfo(path).Length == count * Unsafe.SizeOf<TagRef>())
+                    foreach (var piece in Pieces<TagRef>(path))
+                    {
+                        to.Write(MemoryMarshal.AsBytes(piece.Span));
+                        written += piece.Length;
+                    }
+                var none = new TagRef[Math.Min(Piece, Math.Max(1, count))];
+                for (; written < count; written += Math.Min(none.Length, count - written))
+                    to.Write(MemoryMarshal.AsBytes(none.AsSpan(0, (int)Math.Min(none.Length, count - written))));
+            }
+        }
         var baseDeadTracks = manifest.DeadTracks > 0 ? ReadInts(Path.Combine(baseFolder, "dead-tracks.bin")) : [];
         var deadTracks = baseDeadTracks.Concat(remap.Keys).Distinct().Order().ToArray();
         long allTracks = baseTracks + patch.PatchTracks;
@@ -210,7 +228,7 @@ internal static class IndexRoll
         long liveTracks = allTracks - deadTracks.Length, allLinks = baseLinks + patch.PatchLinks;
         var rolled = new AcoustIdManifest(AcoustIdManifest.CurrentFormat, manifest.Codec, through, DateTime.UtcNow,
             live, liveTracks, patch.Links, postings, live + loose[0], allAcoustIds, merged, replay.LinkCount, disabled,
-            dead.Length, deadTracks.Length, allLinks - patch.Links, segments);
+            dead.Length, deadTracks.Length, allLinks - patch.Links, segments, manifest.TagsComplete && replay.TagsComplete);
         File.WriteAllText(Path.Combine(output, AcoustIdManifest.FileName), JsonSerializer.Serialize(rolled, AcoustIdReplay.Json.Options));
         return rolled;
     }

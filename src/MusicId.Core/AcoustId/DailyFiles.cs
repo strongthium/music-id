@@ -208,3 +208,59 @@ public record struct FingerprintRow(int Id, int Count, int Length, uint Created)
         return row;
     }
 }
+
+/// <summary>A row of <c>meta</c>: the tags sent with a fingerprint. AcoustID keeps each set of tags once, and
+/// <c>track_meta</c> says which AcoustIDs it was sent for, and how often.</summary>
+public record struct MetaRow(int Id, SubmittedTags Tags)
+{
+    public static MetaRow Parse(ReadOnlySpan<byte> line)
+    {
+        int id = 0, track = 0, disc = 0, year = 0;
+        string? title = null, artist = null, album = null, albumArtist = null;
+        var reader = new Utf8JsonReader(line);
+        reader.Read();
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            var name = reader.ValueSpan;
+            reader.Read();
+            if (name.SequenceEqual("id"u8)) id = reader.GetInt32();
+            else if (name.SequenceEqual("track"u8)) title = Text(ref reader);
+            else if (name.SequenceEqual("artist"u8)) artist = Text(ref reader);
+            else if (name.SequenceEqual("album"u8)) album = Text(ref reader);
+            else if (name.SequenceEqual("album_artist"u8)) albumArtist = Text(ref reader);
+            else if (name.SequenceEqual("track_no"u8)) track = Number(ref reader);
+            else if (name.SequenceEqual("disc_no"u8)) disc = Number(ref reader);
+            else if (name.SequenceEqual("year"u8)) year = Number(ref reader);
+            else reader.Skip();
+        }
+        return new MetaRow(id, new SubmittedTags(title, artist, album, albumArtist, track, disc, year));
+    }
+
+    static string? Text(ref Utf8JsonReader reader) =>
+        reader.TokenType == JsonTokenType.String && reader.GetString() is { Length: > 0 } text ? text.Trim() is { Length: > 0 } trimmed ? trimmed : null : null;
+
+    // Numbers people typed: out of range ones are dropped.
+    static int Number(ref Utf8JsonReader reader) =>
+        reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var n) && n > 0 ? n : 0;
+}
+
+/// <summary>A row of <c>track_meta</c>: how many submissions gave a set of tags for an AcoustID.</summary>
+public record struct TrackMetaRow(int TrackId, int MetaId, int SubmissionCount)
+{
+    public static TrackMetaRow Parse(ReadOnlySpan<byte> line)
+    {
+        var row = new TrackMetaRow();
+        var reader = new Utf8JsonReader(line);
+        reader.Read();
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            var name = reader.ValueSpan;
+            reader.Read();
+            if (name.SequenceEqual("track_id"u8)) row.TrackId = reader.GetInt32();
+            else if (name.SequenceEqual("meta_id"u8)) row.MetaId = reader.GetInt32();
+            else if (name.SequenceEqual("submission_count"u8)) row.SubmissionCount = reader.GetInt32();
+            else reader.Skip();
+        }
+        return row;
+    }
+}

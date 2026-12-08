@@ -26,7 +26,8 @@ public sealed record AcoustIdManifest(
     long DeadDocs = 0,
     long DeadTracks = 0,
     long DeadLinks = 0,
-    IReadOnlyList<TermSegment>? Segments = null)
+    IReadOnlyList<TermSegment>? Segments = null,
+    bool TagsComplete = false)
 {
     /// <summary>3 adds what a roll-in leaves: dead docs, tracks and links, and term lists in segments. An index of format 2
     /// is one of format 3 without them.</summary>
@@ -244,6 +245,9 @@ internal sealed class IndexTables
     public required int[] LooseFingerprints { get; init; }
     public required int[] LooseLinks { get; init; }
     public required string Codec { get; init; }
+    /// <summary>Each index track's tags (<c>tags.bin</c>), and whether every day replayed had its tags read.</summary>
+    public TagRef[]? Tags { get; init; }
+    public bool TagsComplete { get; init; }
     public long Fingerprints, AllTracks, MergedTracks, AllLinks, DisabledLinks;
 
     /// <summary>The track a track resolves to after merges, or -1 when it resolves to none (a track not seen yet, or a
@@ -260,7 +264,7 @@ internal sealed class IndexTables
 
     public AcoustIdManifest Manifest(DateOnly through, long postings) =>
         new(AcoustIdManifest.CurrentFormat, Codec, through, DateTime.UtcNow,
-            Docs.Length, Tracks.Length, Links.Length, postings, Fingerprints, AllTracks, MergedTracks, AllLinks, DisabledLinks);
+            Docs.Length, Tracks.Length, Links.Length, postings, Fingerprints, AllTracks, MergedTracks, AllLinks, DisabledLinks, TagsComplete: TagsComplete);
 
     public static IndexTables Compute(AcoustIdReplay replay, Action<double, string>? progress)
     {
@@ -358,10 +362,13 @@ internal sealed class IndexTables
             docOf[id] = d;
         }
 
+        progress?.Invoke(0.95, "Choosing each AcoustID's submitted tags…");
+        var tags = TagsOf(replay, root, indexTracks.Count);
         return new IndexTables
         {
             Tracks = indexTracks.ToArray(), Links = indexLinks.ToArray(), Docs = docs,
             TrackOf = root, DocOf = docOf, Sources = sources, Codec = replay.Codec.Id,
+            Tags = tags, TagsComplete = replay.TagsComplete,
             LooseFingerprints = looseFingerprints.ToArray(), LooseLinks = looseLinks.ToArray(),
             Fingerprints = fingerprintCount, AllTracks = allTracks, MergedTracks = merged, AllLinks = allLinks, DisabledLinks = disabled,
         };
@@ -373,7 +380,59 @@ internal sealed class IndexTables
         TermIndex.Save(Path.Combine(folder, "tracks.bin"), Tracks.AsSpan());
         TermIndex.Save(Path.Combine(folder, "links.bin"), Links.AsSpan());
         TermIndex.Save(Path.Combine(folder, "docs.bin"), Docs.AsSpan());
+        if (Tags is not null) TermIndex.Save(Path.Combine(folder, TagsFile), Tags.AsSpan());
         SaveUpdateTables(folder);
+    }
+
+    public const string TagsFile = "tags.bin";
+
+    /// <summary>
+    /// Each index track's tags: the best (<see cref="TrackTags"/>) of every AcoustID track that resolves to it, with
+    /// where they are in the tag archive. <paramref name="trackOf"/> gives each AcoustID track id's index track, or -1.
+    /// </summary>
+    public static TagRef[] TagsOf(AcoustIdReplay replay, ReadOnlySpan<int> trackOf, int indexTracks)
+    {
+        var best = new TrackTags[indexTracks];
+        var table = replay.TrackTagTable;
+        long n = Math.Min(trackOf.Length, table.Capacity);
+        for (int t = 1; t < n; t++)
+        {
+            int i = trackOf[t];
+            if (i < 0) continue;
+            ref readonly var tags = ref table[t];
+            if (tags.Meta > 0 && best[i].BeatenBy(tags.Meta, tags.Count)) best[i] = tags;
+        }
+        return Resolve(replay, best);
+    }
+
+    /// <summary>Where each best's tags are in the archive.</summary>
+    public static TagRef[] Resolve(AcoustIdReplay replay, TrackTags[] best)
+    {
+        var locations = replay.MetaLocations;
+        var refs = new TagRef[best.Length];
+        for (int i = 0; i < best.Length; i++)
+            if (best[i].Meta > 0 && best[i].Meta < locations.Capacity && locations[best[i].Meta] is var location and not 0)
+                refs[i] = new TagRef { Location = location, Count = best[i].Count };
+        return refs;
+    }
+
+    /// <summary>
+    /// Gives an index the tags of every AcoustID as the replay has them now, once the replay has read every day's:
+    /// for an index built before tags were kept, or before the days replayed earlier had theirs read. Its patch has to
+    /// be made again afterwards. Returns whether they were written.
+    /// </summary>
+    public static bool AddTags(AcoustIdReplay replay, string index)
+    {
+        var path = Path.Combine(index, AcoustIdManifest.FileName);
+        var manifest = JsonSerializer.Deserialize<AcoustIdManifest>(File.ReadAllText(path), AcoustIdReplay.Json.Options);
+        if (manifest is null || !replay.TagsComplete || !Has(index)) return false;
+        var trackOf = IndexRoll.ReadInts(Path.Combine(index, "update-tracks.bin"));
+        var tags = TagsOf(replay, trackOf, (int)manifest.AllIndexTracks);
+        TermIndex.Save(Path.Combine(index, TagsFile + ".new"), tags.AsSpan());
+        File.Move(Path.Combine(index, TagsFile + ".new"), Path.Combine(index, TagsFile), overwrite: true);
+        File.WriteAllText(path + ".new", JsonSerializer.Serialize(manifest with { TagsComplete = true }, AcoustIdReplay.Json.Options));
+        File.Move(path + ".new", path, overwrite: true);
+        return true;
     }
 
     public void SaveUpdateTables(string folder)

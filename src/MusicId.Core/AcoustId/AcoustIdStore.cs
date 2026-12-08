@@ -5,7 +5,12 @@ namespace Strongthium.MusicId.AcoustId;
 
 /// <summary>A fingerprint match as an answer gives it: the score, the AcoustID, the fingerprint that matched, and the
 /// recordings the AcoustID links to (most submitted first).</summary>
-public sealed record AcoustIdMatch(float Score, Guid AcoustId, int FingerprintId, IReadOnlyList<(Guid Mbid, int Submissions)> Recordings);
+public sealed record AcoustIdMatch(float Score, Guid AcoustId, int FingerprintId, IReadOnlyList<(Guid Mbid, int Submissions)> Recordings)
+{
+    /// <summary>The tags most often sent with the AcoustID's fingerprints, when it has no recordings and some were
+    /// sent: unchecked, as people's own files had them.</summary>
+    public SubmittedTags? Submitted { get; init; }
+}
 
 /// <summary>
 /// The AcoustID index, memory-mapped: the docs (every fingerprint), their tracks and links, and the term lists, with
@@ -21,6 +26,8 @@ public sealed class AcoustIdStore : IFingerprintIndex, IDisposable
     readonly (TermIndex Terms, int First)[] segments;
     readonly Patch? patch;
     readonly ArchiveReader archive;
+    readonly MappedArray<TagRef>? tags;
+    readonly TagArchiveReader tagArchive;
     /// <summary>A bit for each doc no longer searched, of the index's and the patch's; null when there are none.</summary>
     readonly ulong[]? dead;
     int users = 1;
@@ -69,6 +76,10 @@ public sealed class AcoustIdStore : IFingerprintIndex, IDisposable
             segments = [.. list];
             if (patchManifest is not null) patch = Open(new Patch(index, patchManifest));
             archive = Open(new ArchiveReader(archiveFolder, codec));
+            tagArchive = Open(new TagArchiveReader(Path.Combine(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(archiveFolder)) ?? archiveFolder, "tags")));
+            var tagsPath = Path.Combine(baseFolder, IndexTables.TagsFile);
+            if (File.Exists(tagsPath) && new FileInfo(tagsPath).Length == tracks.Length * System.Runtime.CompilerServices.Unsafe.SizeOf<TagRef>())
+                tags = Open(new MappedArray<TagRef>(tagsPath));
 
             // Docs no longer searched: the index's own (rolled in before) and the patch's.
             int[] baseDead = manifest.DeadDocs > 0 ? IndexRoll.ReadInts(Path.Combine(baseFolder, "dead.bin")) : [];
@@ -169,6 +180,8 @@ public sealed class AcoustIdStore : IFingerprintIndex, IDisposable
         foreach (var (terms, _) in segments) terms.Dispose();
         patch?.Dispose();
         archive.Dispose();
+        tags?.Dispose();
+        tagArchive.Dispose();
     }
 
     /// <summary>
@@ -180,7 +193,22 @@ public sealed class AcoustIdStore : IFingerprintIndex, IDisposable
         int lengthDifference = FingerprintMatcher.LengthDifference)
     {
         var matches = FingerprintMatcher.Match(this, query, duration, limit, lengthDifference);
-        return matches.ConvertAll(match => new AcoustIdMatch(match.Score, AcoustIdOf(match.Track), match.FingerprintId, Recordings(match.Track)));
+        return matches.ConvertAll(match =>
+        {
+            var recordings = Recordings(match.Track);
+            return new AcoustIdMatch(match.Score, AcoustIdOf(match.Track), match.FingerprintId, recordings)
+            {
+                Submitted = recordings.Count == 0 ? Submitted(match.Track) : null,
+            };
+        });
+    }
+
+    /// <summary>The tags most often sent with a track's fingerprints, or null when none were, or it's an index made
+    /// before tags were kept.</summary>
+    public SubmittedTags? Submitted(int track)
+    {
+        var tag = track < tracks.Length ? tags is null ? default : tags[track] : patch!.Tags is { } t ? t[track - tracks.Length] : default;
+        return tag.Location == 0 ? null : tagArchive.Read(tag.Location) is { } found ? found with { Submissions = tag.Count } : null;
     }
 
     ref readonly IndexTrack TrackRecord(int track) =>
@@ -261,6 +289,7 @@ public sealed class AcoustIdStore : IFingerprintIndex, IDisposable
         public readonly MappedArray<int> Dead;
         public readonly MappedArray<KeyValue> Moved;
         public readonly MappedArray<KeyValue> Remap;
+        public readonly MappedArray<TagRef>? Tags;
         public readonly TermIndex Terms;
 
         public Patch(string folder, AcoustIdPatchManifest manifest)
@@ -272,6 +301,9 @@ public sealed class AcoustIdStore : IFingerprintIndex, IDisposable
             Moved = new MappedArray<KeyValue>(Path.Combine(folder, "moved.bin"));
             Remap = new MappedArray<KeyValue>(Path.Combine(folder, "remap.bin"));
             Terms = new TermIndex(folder, Docs.Length);
+            var tagsPath = Path.Combine(folder, IndexTables.TagsFile);
+            if (File.Exists(tagsPath) && new FileInfo(tagsPath).Length == Tracks.Length * System.Runtime.CompilerServices.Unsafe.SizeOf<TagRef>())
+                Tags = new MappedArray<TagRef>(tagsPath);
             if (Docs.Length != manifest.NewDocs || Dead.Length != manifest.DeadDocs || Moved.Length != manifest.MovedDocs
                 || Remap.Length != manifest.RemappedTracks || Tracks.Length != manifest.PatchTracks || Links.Length != manifest.PatchLinks)
                 throw new InvalidDataException("The AcoustID patch's files don't match its manifest.");
@@ -300,6 +332,7 @@ public sealed class AcoustIdStore : IFingerprintIndex, IDisposable
             Dead.Dispose();
             Moved.Dispose();
             Remap.Dispose();
+            Tags?.Dispose();
             Terms.Dispose();
         }
     }

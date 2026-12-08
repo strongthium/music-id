@@ -26,7 +26,17 @@ internal static class Lookups
 
     /// <summary>A result of either: a recording with its releases, or for a search by album alone, a release with its
     /// whole track list.</summary>
-    public sealed record Result(double Score, string By, string? Acoustid, Answers.Recording? Recording, IReadOnlyList<Answers.Release> Releases);
+    public sealed record Result(double Score, string By, string? Acoustid, Answers.Recording? Recording, IReadOnlyList<Answers.Release> Releases,
+        Submitted? Submitted = null);
+
+    /// <summary>The tags most often sent with an AcoustID's fingerprints, for one with no recording: what people's own
+    /// files said, unchecked. Missing values are left out.</summary>
+    public sealed record Submitted(string? Title, string? Artist, string? Album, string? AlbumArtist, int? Track, int? Disc, int? Year, int Submissions)
+    {
+        public static Submitted? From(SubmittedTags? tags) => tags is null ? null
+            : new(tags.Title, tags.Artist, tags.Album, tags.AlbumArtist, tags.Track > 0 ? tags.Track : null, tags.Disc > 0 ? tags.Disc : null,
+                tags.Year > 0 ? tags.Year : null, tags.Submissions);
+    }
 
     public sealed record ResultsAnswer(IReadOnlyList<Result> Results, Answers.Licenses Licenses);
 
@@ -147,10 +157,10 @@ internal static class Lookups
             }
 
             // An AcoustID with no recording in MusicBrainz (no link, or links to recordings MusicBrainz no longer has)
-            // is still an answer: the AcoustID alone.
+            // is still an answer: the AcoustID, with the tags people sent for it, if any.
             if (!inBuild)
             {
-                results.Add(new Result(Score(match.Score), "fingerprint", gid, null, []));
+                results.Add(new Result(Score(match.Score), "fingerprint", gid, null, [], Submitted.From(acoustId.Submitted(match.Track))));
                 if (results.Count == common.Limit) return new ResultsAnswer(results, Answers.LicensesFor(store, common.Genres, common.Covers, acoustId: true));
             }
         }

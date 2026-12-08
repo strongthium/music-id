@@ -131,8 +131,25 @@ public static class AcoustIdFolder
         replay.Run(downloads, new Progress(step => progress?.Invoke(step.Fraction * 0.8, step.Message)), cancel, until);
         if (replay.Through is not DateOnly through) return null;
 
+        // The tags of days replayed before tags were kept, then all of them into the index in use, whose patch is made
+        // again below.
+        bool retagged = false;
+        if (!replay.TagsComplete)
+            replay.CatchUpTags(downloads, new Progress(step => progress?.Invoke(0.8, step.Message)), cancel);
+        if (usable && replay.TagsComplete && !indexManifest!.TagsComplete && IndexTables.Has(index!))
+        {
+            progress?.Invoke(0.8, "Giving the fingerprint index its submitted tags…");
+            retagged = IndexTables.AddTags(replay, index!);
+            if (retagged) indexManifest = ReadManifest(index);
+        }
+
+        if (retagged && indexManifest!.Through == through)
+        {
+            DropPatch(dataFolder);
+            return index;
+        }
         var manifest = CurrentManifest(dataFolder);
-        if (manifest is not null && manifest.Through == through && Usable(manifest, replay.Codec)) return Current(dataFolder);
+        if (!retagged && manifest is not null && manifest.Through == through && Usable(manifest, replay.Codec)) return Current(dataFolder);
 
         if (usable && IndexTables.Has(index!) && AcoustIdChanges.Since(root, indexManifest!.Through, through) is { } changes)
         {

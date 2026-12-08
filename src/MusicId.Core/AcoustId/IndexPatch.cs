@@ -183,6 +183,39 @@ internal static class IndexPatch
         foreach (var r in roots)
             if (BaseTrackOf(r) is var b and >= 0 && !remapRoot.ContainsKey(b) && baseTracks[b].Id == r) Join(r, b);
 
+        // Each root's tags: the best of the AcoustID tracks that resolve to it. Those not touched since the index resolve
+        // to it through its index tracks; those touched are followed again.
+        var tagTable = replay.TrackTagTable;
+        var bestTags = new Dictionary<int, TrackTags>();
+        void Consider(int r, int t)
+        {
+            if (t <= 0 || t >= tagTable.Capacity) return;
+            var tags = tagTable[t];
+            if (tags.Meta > 0 && (!bestTags.TryGetValue(r, out var now) || now.BeatenBy(tags.Meta, tags.Count))) bestTags[r] = tags;
+        }
+        var touchedTracks = new HashSet<int>(changes.Tracks);
+        var rootOfBase = new Dictionary<int, int>();
+        foreach (var r in roots)
+            if (groups.TryGetValue(r, out var bs)) foreach (var b in bs) rootOfBase[b] = r;
+        if (rootOfBase.Count > 0)
+        {
+            var grouped = new bool[baseTracks.Length];
+            foreach (var b in rootOfBase.Keys) grouped[b] = true;
+            for (int t = 1; t < trackOf.Length; t++)
+                if (trackOf[t] is var b and >= 0 && grouped[b] && !touchedTracks.Contains(t)) Consider(rootOfBase[b], t);
+        }
+        foreach (var t in touchedTracks)
+            if (Resolve(t) is var r and >= 0 && roots.Contains(r)) Consider(r, t);
+        using var baseTags = File.Exists(Path.Combine(index, IndexTables.TagsFile))
+            && new FileInfo(Path.Combine(index, IndexTables.TagsFile)).Length == baseTracks.Length * System.Runtime.CompilerServices.Unsafe.SizeOf<TagRef>()
+            ? new MappedArray<TagRef>(Path.Combine(index, IndexTables.TagsFile)) : null;
+        var patchTags = new List<TagRef>();
+        TagRef TagsOfRoot(int r)
+        {
+            if (!bestTags.TryGetValue(r, out var best)) return default;
+            return IndexTables.Resolve(replay, [best])[0];
+        }
+
         // Each root's links, combined again: its index tracks' links as they were, except those changed since, and the
         // changed ones as they are now.
         progress?.Invoke(0.2, "Combining the links…");
@@ -234,8 +267,10 @@ internal static class IndexPatch
             }
 
             var gid = tracks[r].Gid;
+            var tag = TagsOfRoot(r);
             int answering;
-            if (bases.Count == 1 && baseTracks[bases[0]].Id == r && Same(baseTracks[bases[0]], gid, baseLinks, combined))
+            if (bases.Count == 1 && baseTracks[bases[0]].Id == r && Same(baseTracks[bases[0]], gid, baseLinks, combined)
+                && (baseTags is null ? default : baseTags[bases[0]]) is var was && was.Location == tag.Location && was.Count == tag.Count)
                 answering = bases[0];
             else if (bases.Count == 0 && combined.Count == 0 && !targeted.Contains(r))
                 continue;
@@ -245,6 +280,7 @@ internal static class IndexPatch
                 patchIndex[r] = answering;
                 patchTracks.Add(new IndexTrack { Gid = gid, Id = r, FirstLink = (uint)patchLinks.Count, LinkCount = combined.Count });
                 patchLinks.AddRange(combined);
+                patchTags.Add(tag);
                 foreach (var b in bases)
                 {
                     remap.Add(new KeyValue { Key = b, Value = answering });
@@ -305,6 +341,7 @@ internal static class IndexPatch
         TermIndex.Save(Path.Combine(output, "sources.bin"), newSources.ToArray().AsSpan());
         TermIndex.Save(Path.Combine(output, "replaced.bin"), replaced.Distinct().ToArray().AsSpan());
         TermIndex.Save(Path.Combine(output, "loose.bin"), looseFile.AsSpan());
+        TermIndex.Save(Path.Combine(output, IndexTables.TagsFile), patchTags.ToArray().AsSpan());
 
         var patch = new AcoustIdPatchManifest(AcoustIdPatchManifest.CurrentFormat, manifest.Codec, Path.GetFileName(Path.TrimEndingDirectorySeparator(index)),
             manifest.Through, through, DateTime.UtcNow,

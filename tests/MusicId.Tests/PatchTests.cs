@@ -147,6 +147,52 @@ public sealed class PatchTests
         }
     }
 
+    [Fact]
+    public void Data_replayed_before_tags_were_kept_has_them_caught_up_and_answers_as_a_full_build()
+    {
+        using var work = new WorkFolder();
+        var downloads = Path.Combine(work.Path, "downloads");
+        var simulation = new Simulation(21);
+        simulation.Write(downloads, 6);
+        var cancel = TestContext.Current.CancellationToken;
+        var data = Path.Combine(work.Path, "data");
+        var index = AcoustIdFolder.Build(data, downloads, null, cancel)!;
+
+        // As an older music-id left it: no tags in the replay or the index.
+        var root = AcoustIdFolder.Root(data);
+        var progress = AcoustIdReplay.ReadProgress(root)!;
+        File.WriteAllText(AcoustIdReplay.ProgressPath(root), System.Text.Json.JsonSerializer.Serialize(
+            new ReplayProgress(progress.Format, progress.Codec, progress.Through, progress.Links), AcoustIdReplay.Json.Options));
+        Directory.Delete(Path.Combine(root, "tags"), recursive: true);
+        File.Delete(Path.Combine(root, "state", "track-tags.bin"));
+        File.Delete(Path.Combine(root, "state", "meta-locations.bin"));
+        File.Delete(Path.Combine(index, IndexTables.TagsFile));
+        var manifestPath = Path.Combine(index, AcoustIdManifest.FileName);
+        var manifest = System.Text.Json.JsonSerializer.Deserialize<AcoustIdManifest>(File.ReadAllText(manifestPath), AcoustIdReplay.Json.Options)!;
+        File.WriteAllText(manifestPath, System.Text.Json.JsonSerializer.Serialize(manifest with { TagsComplete = false }, AcoustIdReplay.Json.Options));
+
+        // Nothing new yet: the tags of the days replayed are read, and the index takes them.
+        Assert.Equal(index, AcoustIdFolder.Build(data, downloads, null, cancel));
+        Assert.True(AcoustIdReplay.ReadProgress(root)!.TagsComplete);
+        var full = Path.Combine(work.Path, "full");
+        var built = AcoustIdFolder.Build(full, downloads, null, cancel)!;
+        using (var a = new AcoustIdStore(built, AcoustIdFolder.ArchiveFolder(full)))
+        using (var b = new AcoustIdStore(index, AcoustIdFolder.ArchiveFolder(data)))
+        {
+            Assert.True(b.Manifest.TagsComplete);
+            SameAnswers(simulation, a, b);
+        }
+
+        // And new days are patched with theirs.
+        simulation.Write(downloads, 9);
+        var patch = AcoustIdFolder.Build(data, downloads, null, cancel)!;
+        Assert.True(IsPatch(patch));
+        var again = AcoustIdFolder.Build(Path.Combine(work.Path, "again"), downloads, null, cancel)!;
+        using var c = new AcoustIdStore(again, AcoustIdFolder.ArchiveFolder(Path.Combine(work.Path, "again")));
+        using var d = new AcoustIdStore(patch, AcoustIdFolder.ArchiveFolder(data));
+        SameAnswers(simulation, c, d);
+    }
+
     /// <summary>
     /// An index rolled in says what one built in full says, though it numbers things differently: the same fingerprints
     /// searched, each with the same values under the same AcoustID and recordings; every AcoustID track answered by the
@@ -168,6 +214,7 @@ public sealed class PatchTests
             int e = y[id];
             Assert.Equal((a.AcoustIdOf(a.Track(d)), a.Length(d), a.Count(d)), (b.AcoustIdOf(b.Track(e)), b.Length(e), b.Count(e)));
             Assert.Equal(a.Recordings(a.Track(d)), b.Recordings(b.Track(e)));
+            Assert.Equal(a.Submitted(a.Track(d)), b.Submitted(b.Track(e)));
             uint[] u = new uint[a.Count(d)], v = new uint[b.Count(e)];
             a.Read(d, u);
             b.Read(e, v);
@@ -231,7 +278,7 @@ public sealed class PatchTests
     /// shared term counts for each fingerprint.</summary>
     static void SameAnswers(Simulation simulation, AcoustIdStore expected, AcoustIdStore actual)
     {
-        int found = 0;
+        int found = 0, tagged = 0;
         foreach (var (values, length) in simulation.Songs())
             foreach (var query in new[] { values, AcoustIdTests.Noisy(values, length), values[(values.Length / 3)..] })
             {
@@ -248,11 +295,14 @@ public sealed class PatchTests
                         Assert.Equal(want[i].AcoustId, got[i].AcoustId);
                         Assert.Equal(want[i].FingerprintId, got[i].FingerprintId);
                         Assert.Equal(want[i].Recordings, got[i].Recordings);
+                        Assert.Equal(want[i].Submitted, got[i].Submitted);
+                        if (want[i].Submitted is not null) tagged++;
                     }
                     found += want.Count;
                 }
             }
         Assert.True(found > 0, "the queries should find something");
+        Assert.True(tagged > 0, "some AcoustIDs without recordings should have submitted tags");
     }
 
     static SortedDictionary<int, int> HitsByFingerprint(AcoustIdStore store, uint[] terms)
@@ -280,7 +330,8 @@ public sealed class PatchTests
         readonly Dictionary<(int Track, Guid Mbid), (int Count, bool Disabled)> links = [];
         readonly Dictionary<int, List<string>> later = [];
         readonly Dictionary<(int Day, string Table), List<string>> rows = [];
-        int nextTrack = 1, nextFingerprint = 1, nextSong = 1, days;
+        readonly Dictionary<(int Track, int Meta), int> tagged = [];
+        int nextTrack = 1, nextFingerprint = 1, nextSong = 1, nextMeta = 1, days;
 
         /// <summary>Whether some days undo a merge, which a patch can't follow.</summary>
         public bool Unmerges { get; init; }
@@ -337,7 +388,10 @@ public sealed class PatchTests
                 int track = random.Next(8) == 0 ? pending : AnyTrack();
                 attached[id] = track;
                 Row(day, "track_fingerprint", $"{{\"track_id\":{track},\"fingerprint_id\":{id},\"submission_count\":1,\"created\":\"2011-08-19T10:00:00+00:00\"}}");
+                if (random.Next(3) != 0) Tag(day, track);
             }
+            // Tags sent again for an AcoustID, so a set can overtake its best.
+            if (tagged.Count > 0 && random.Next(2) == 0) Tag(day, tagged.Keys.ElementAt(random.Next(tagged.Count)).Track);
             if (day > 1 && random.Next(2) == 0)
             {
                 int id = random.Next(1, nextFingerprint);
@@ -384,6 +438,23 @@ public sealed class PatchTests
                 links[key] = (links[key].Count, !links[key].Disabled);
                 Row(day, "track_mbid", LinkRow(key));
             }
+        }
+
+        /// <summary>Tags sent with a fingerprint of <paramref name="track"/>: a new set, or one sent before (AcoustID keeps
+        /// each set once), counted once more for the track.</summary>
+        void Tag(int day, int track)
+        {
+            int meta;
+            if (nextMeta > 1 && random.Next(3) == 0) meta = random.Next(1, nextMeta);
+            else
+            {
+                meta = nextMeta++;
+                var year = random.Next(3) == 0 ? "" : $",\"year\":{1960 + meta % 60}";
+                var disc = random.Next(4) == 0 ? ",\"disc_no\":2" : "";
+                Row(day, "meta", $"{{\"id\":{meta},\"track\":\"Title {meta} \u00e9\",\"artist\":\"Artist {meta % 7}\",\"album\":\"Album {meta % 5}\",\"track_no\":{meta % 12 + 1}{disc}{year},\"created\":\"2011-08-19T10:00:00+00:00\"}}");
+            }
+            int count = tagged[(track, meta)] = tagged.GetValueOrDefault((track, meta)) + 1;
+            Row(day, "track_meta", $"{{\"track_id\":{track},\"meta_id\":{meta},\"submission_count\":{count},\"created\":\"2011-08-19T10:00:00+00:00\"}}");
         }
 
         static string FingerprintRow(int id, (uint[] Values, int Length) song) =>
