@@ -29,6 +29,7 @@ fpcalc -json "Song One.flac"
 | `limit` | how many results, 1 to 25; 5 by default |
 | `releases` | how many releases each recording lists, 0 to 100; 10 by default |
 | `genres` | `false` leaves genres out, and their license |
+| `covers` | `false` leaves out whether each release has a front cover, and its license |
 
 ## The answer
 
@@ -63,7 +64,7 @@ fpcalc -json "Song One.flac"
 | `acoustid` | the AcoustID found, which is the same for every fingerprint of the same song |
 | `recording` | the MusicBrainz recording. Left out when the AcoustID has no recording in the MusicBrainz data: see below |
 | `releases` | the releases the recording is on, most likely first. Empty when there's no recording |
-| `licenses` | always `acoustid`; `musicbrainz`; and `genres` when the answer can hold genres |
+| `licenses` | always `acoustid`; `musicbrainz`; `genres` when the answer can hold genres; and `cover` when it can hold front-cover flags |
 
 No result is a `200` with `"results": []`: the song isn't in AcoustID, or not at that length.
 

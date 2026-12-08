@@ -80,7 +80,7 @@ has got, and fingerprint lookups answer `503` with the reason.
 Once the MusicBrainz data is built, a recording or a release can be asked for by its MBID, or by an MBID MusicBrainz has
 merged into it: `GET /v1/recording/{mbid}` gives the recording and the releases it's on (10 by default, most likely
 first: official, not a compilation, earliest; `?releases=n` for more or fewer), and `GET /v1/release/{mbid}` the release
-with its whole track list (`media`, each with its `track_list`). `?genres=false` leaves genres out. Each answer's
+with its whole track list (`media`, each with its `track_list`). `?genres=false` leaves genres out, and `?covers=false` the front-cover flags. Each answer's
 `licenses` names the license of each part it holds.
 
 Answers carry what a tagger writes: the recording's ISRCs; each artist's sort name; the release's language (ISO 639-3)
@@ -107,11 +107,18 @@ the recording's.
         "position": 1, "number": "1", "title": "Song One", "length": 214000, "mbid": "77777777-0000-4000-8000-000000009001",
         "artists": [ { "mbid": "aaaaaaaa-0000-4000-8000-000000000001", "name": "Ada Band", "join": "", "sort_name": "Ada Band" } ]
       },
-      "cover": { "url": "https://coverartarchive.org/release/22222222-0000-4000-8000-000000000100/front" },
+      "cover": {
+        "front": true, "url": "https://coverartarchive.org/release/22222222-0000-4000-8000-000000000100/front",
+        "thumbnails": {
+          "250": "https://coverartarchive.org/release/22222222-0000-4000-8000-000000000100/front-250",
+          "500": "https://coverartarchive.org/release/22222222-0000-4000-8000-000000000100/front-500",
+          "1200": "https://coverartarchive.org/release/22222222-0000-4000-8000-000000000100/front-1200"
+        }
+      },
       "genres": [ { "name": "rock", "count": 12 } ]
     }
   ],
-  "licenses": { "musicbrainz": "CC0-1.0", "genres": "CC-BY-NC-SA-3.0" }
+  "licenses": { "musicbrainz": "CC0-1.0", "genres": "CC-BY-NC-SA-3.0", "cover": "CC-BY-NC-SA-3.0" }
 }
 ```
 
@@ -156,6 +163,7 @@ recording and release objects:
 | `limit` | both | how many results, 1 to 25; 5 by default |
 | `releases` | both | how many releases each recording lists, 0 to 100; 10 by default |
 | `genres` | both | `false` leaves genres out (and their license) |
+| `covers` | both | `false` leaves out whether each release has a front cover (and its license): only the cover's address is given |
 
 - **A lookup** matches the fingerprint the way AcoustID does: the stored fingerprints sharing the most of its index
   terms, those whose song is within 7 seconds of `duration`, each scored from 0 to 1 and kept when it scores above 0.4.
@@ -326,10 +334,11 @@ keeps its downloads, and for its own newer version, to GitHub, once a day. music
   or a later one, and on Linux OpenSSL 3. It needs the ASP.NET Core Runtime rather than the plain .NET one because its
   web server, Kestrel, comes with it: that way the program brings no packages of its own, and is 0.6 MB.
   Measured on an 8-core, 16-thread PC with 64 GB of memory, onto a hard disk: building the MusicBrainz data took
-  3.2 minutes and 14 GB of memory at its peak, for 9 GB of data (twice that while a new export is built beside the one
+  3.0 minutes and 14.6 GB of memory at its peak, for 9 GB of data (twice that while a new export is built beside the one
   in use). Replaying all of AcoustID (5,588 days, 408 GB of files) took 2 hours 40 minutes, and indexing it 54 minutes
-  and 38.5 GB of memory at its peak, for 198 GB of data (and another 36 GB while a new index is built beside the one in
-  use). After that, a new AcoustID day patches the index in about 15 seconds. All of that is besides the downloads,
+  and 38.5 GB of memory at its peak, for 198 GB of data. After that, a new AcoustID day patches the index in about 15
+  seconds, and every two weeks or so the patch is rolled into it in about half a minute, with 6.5 GB written beside the
+  index in use. All of that is besides the downloads,
   431 GB. Lookups take about 10 ms once the index they read is in memory;
   from a hard disk, the first ones wait for the disk. See [The data](docs/the-data.md#how-big-and-how-long).
 - music-id-fetch.exe: Windows 10 or 11 on an x64 PC, with the

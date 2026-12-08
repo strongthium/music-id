@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Strongthium.MusicId.MusicBrainz;
 
 namespace Strongthium.MusicId;
@@ -11,6 +12,7 @@ internal static class Answers
     public const int DefaultReleases = 10;
     public const int MaxReleases = 100;
     public const string CoverArtArchive = "https://coverartarchive.org/release/";
+    public const string CoverArtArchiveGroup = "https://coverartarchive.org/release-group/";
 
     /// <summary>A name of an artist credit. <see cref="SortName"/> is the artist's own, such as "Singer, Bea".</summary>
     public sealed record Artist(string? Mbid, string Name, string Join, string? SortName = null);
@@ -31,27 +33,40 @@ internal static class Answers
     /// own answer.</summary>
     public sealed record Medium(int Position, int Count, string? Format, int Tracks, string? Title = null, IReadOnlyList<ListedTrack>? TrackList = null);
 
-    public sealed record Cover(bool? Front, string Url);
+    /// <summary>A release's front cover at the Cover Art Archive. <see cref="Front"/> says whether the release has one,
+    /// from the Archive's index (left out when it isn't known); <see cref="Thumbnails"/> are its smaller sizes, when it
+    /// does; <see cref="GroupUrl"/> is its release group's front cover, from another release of the group, when the
+    /// release has none of its own.</summary>
+    public sealed record Cover(bool? Front, string Url, Thumbnails? Thumbnails = null, string? GroupUrl = null);
+
+    /// <summary>The Cover Art Archive's smaller sizes of an image, by their width in pixels, as the Archive names them.</summary>
+    public sealed record Thumbnails(
+        [property: JsonPropertyName("250")] string Small,
+        [property: JsonPropertyName("500")] string Medium,
+        [property: JsonPropertyName("1200")] string Large);
 
     public sealed record Release(
         string Mbid, string Title, IReadOnlyList<Artist>? Artists, string? Date, string? Country, string? Status, string? Language, string? Script, Group? Group,
         string? Label, string? Catalog, string? Barcode, Medium? Medium, Track? Track, Cover Cover, IReadOnlyList<Genre>? Genres,
         IReadOnlyList<Medium>? Media = null);
 
-    public sealed record Licenses(string Musicbrainz, string? Genres = null, string? Acoustid = null);
+    public sealed record Licenses(string Musicbrainz, string? Genres = null, string? Acoustid = null, string? Cover = null);
 
     public sealed record RecordingAnswer(Recording Recording, IReadOnlyList<Release> Releases, Licenses Licenses);
 
     public sealed record ReleaseAnswer(Release Release, Licenses Licenses);
 
-    public static Licenses LicensesFor(MusicBrainzStore store, bool genres, bool acoustId = false) =>
-        new("CC0-1.0", genres && store.Manifest.Genres ? "CC-BY-NC-SA-3.0" : null, acoustId ? "CC-BY-SA-3.0" : null);
+    /// <summary>The licenses of what an answer holds: genres and the front-cover flags come from MusicBrainz files under
+    /// CC BY-NC-SA 3.0, and are named only when they're asked for and there.</summary>
+    public static Licenses LicensesFor(MusicBrainzStore store, bool genres, bool covers, bool acoustId = false) =>
+        new("CC0-1.0", genres && store.Manifest.Genres ? "CC-BY-NC-SA-3.0" : null, acoustId ? "CC-BY-SA-3.0" : null,
+            covers && store.Manifest.Covers ? "CC-BY-NC-SA-3.0" : null);
 
-    public static RecordingAnswer ForRecording(MusicBrainzStore store, int recording, bool genres, int releases) =>
-        new(RecordingOf(store, recording, genres), ReleasesOf(store, recording, genres, releases), LicensesFor(store, genres));
+    public static RecordingAnswer ForRecording(MusicBrainzStore store, int recording, bool genres, bool covers, int releases) =>
+        new(RecordingOf(store, recording, genres), ReleasesOf(store, recording, genres, covers, releases), LicensesFor(store, genres, covers));
 
-    public static ReleaseAnswer ForRelease(MusicBrainzStore store, int release, bool genres) =>
-        new(ReleaseOf(store, release, track: null, genres, wholeTrackList: true), LicensesFor(store, genres));
+    public static ReleaseAnswer ForRelease(MusicBrainzStore store, int release, bool genres, bool covers) =>
+        new(ReleaseOf(store, release, track: null, genres, covers, wholeTrackList: true), LicensesFor(store, genres, covers));
 
     public static Recording RecordingOf(MusicBrainzStore store, int index, bool genres)
     {
@@ -67,7 +82,7 @@ internal static class Answers
 
     /// <summary>The releases a recording is on, most likely first: official, then not a compilation, then earliest,
     /// then albums; at most <paramref name="limit"/>, each with the medium and track it's on.</summary>
-    public static IReadOnlyList<Release> ReleasesOf(MusicBrainzStore store, int recording, bool genres, int limit)
+    public static IReadOnlyList<Release> ReleasesOf(MusicBrainzStore store, int recording, bool genres, bool covers, int limit)
     {
         var official = (byte)Math.Max(0, store.Manifest.Statuses.IndexOf("official"));
         var album = (byte)Math.Max(0, store.Manifest.PrimaryTypes.IndexOf("album"));
@@ -94,10 +109,10 @@ internal static class Answers
             .OrderBy(item => item.Key)
             .ThenBy(item => item.Release)
             .Take(limit)
-            .Select(item => ReleaseOf(store, (int)item.Release, item.Track, genres, wholeTrackList: false))];
+            .Select(item => ReleaseOf(store, (int)item.Release, item.Track, genres, covers, wholeTrackList: false))];
     }
 
-    public static Release ReleaseOf(MusicBrainzStore store, int index, uint? track, bool genres, bool wholeTrackList)
+    public static Release ReleaseOf(MusicBrainzStore store, int index, uint? track, bool genres, bool covers, bool wholeTrackList)
     {
         ref readonly var record = ref store.Release(index);
         var mbid = store.ReleaseMbid(index).ToString();
@@ -153,9 +168,18 @@ internal static class Answers
             store.TextOrNull(record.Barcode),
             medium,
             on,
-            new Cover(null, CoverArtArchive + mbid + "/front"),
+            CoverOf(store, record, mbid, group?.Mbid, covers),
             groupGenres,
             media);
+    }
+
+    /// <summary>The release's front cover: only its address when the Archive's index isn't asked for or wasn't read.</summary>
+    private static Cover CoverOf(MusicBrainzStore store, in ReleaseRecord record, string mbid, string? group, bool covers)
+    {
+        var url = CoverArtArchive + mbid + "/front";
+        if (!covers || !store.Manifest.Covers) return new Cover(null, url);
+        if ((record.Flags & ReleaseRecord.FrontCover) != 0) return new Cover(true, url, new Thumbnails(url + "-250", url + "-500", url + "-1200"));
+        return new Cover(false, url, GroupUrl: (record.Flags & ReleaseRecord.GroupFrontCover) != 0 && group is not null ? CoverArtArchiveGroup + group + "/front" : null);
     }
 
     private static Medium MediumOf(MusicBrainzStore store, long index, int mediumCount, List<ListedTrack>? tracks)

@@ -48,7 +48,7 @@ public sealed class RefreshTests : IDisposable
         {
             ["mbdump"] = File.ReadAllBytes(Path.Combine(FakeDump.Data, "dump-core.tar.bz2")),
             ["mbdump-derived"] = File.ReadAllBytes(Path.Combine(FakeDump.Data, "dump-derived.tar.bz2")),
-            ["mbdump-cover-art-archive"] = FakeServer.Noise(9_000, 3),
+            ["mbdump-cover-art-archive"] = File.ReadAllBytes(Path.Combine(FakeDump.Data, "dump-covers.tar.bz2")),
         });
         return server;
     }

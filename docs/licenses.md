@@ -32,6 +32,7 @@ Every answer with data in it names, in `licenses`, the license of each part it h
 | `musicbrainz` | `CC0-1.0`, in every answer |
 | `genres` | `CC-BY-NC-SA-3.0`, when the answer can hold genres: left out with `genres: false`, or when the MusicBrainz data was built without `mbdump-derived` |
 | `acoustid` | `CC-BY-SA-3.0`, in the answers to lookups |
+| `cover` | `CC-BY-NC-SA-3.0`, when the answer can say whether releases have a front cover (`front`, `thumbnails`, `group_url`), which comes from the Cover Art Archive's index: left out with `covers: false`, or when the MusicBrainz data was built without `mbdump-cover-art-archive`. The images themselves belong to their owners, and are never in the answers: only their addresses |
 
 `GET /v1/status` lists the sources in `sources`, each with its license, the address of its license, and the credit the
 license asks for, word for word:

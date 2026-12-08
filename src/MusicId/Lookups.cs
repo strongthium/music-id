@@ -18,7 +18,7 @@ internal static class Lookups
     public const int MaxDuration = 86_400;
 
     /// <summary>What both requests share.</summary>
-    public sealed record Common(int? Duration, int Limit, bool Genres, int Releases);
+    public sealed record Common(int? Duration, int Limit, bool Genres, int Releases, bool Covers = true);
 
     public sealed record LookupRequest(uint[] Fingerprint, Common Common);
 
@@ -102,7 +102,13 @@ internal static class Lookups
             if (g.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return "genres is true or false";
             genres = g.GetBoolean();
         }
-        common = new Common(duration, limit, genres, releases);
+        var covers = true;
+        if (body.TryGetProperty("covers", out var c) && c.ValueKind != JsonValueKind.Null)
+        {
+            if (c.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return "covers is true or false";
+            covers = c.GetBoolean();
+        }
+        common = new Common(duration, limit, genres, releases, covers);
         return null;
     }
 
@@ -136,8 +142,8 @@ internal static class Lookups
                 inBuild = true;
                 if (!seen.Add(recording)) continue;
                 results.Add(new Result(Score(match.Score), "fingerprint", gid,
-                    Answers.RecordingOf(store, recording, common.Genres), Answers.ReleasesOf(store, recording, common.Genres, common.Releases)));
-                if (results.Count == common.Limit) return new ResultsAnswer(results, Answers.LicensesFor(store, common.Genres, acoustId: true));
+                    Answers.RecordingOf(store, recording, common.Genres), Answers.ReleasesOf(store, recording, common.Genres, common.Covers, common.Releases)));
+                if (results.Count == common.Limit) return new ResultsAnswer(results, Answers.LicensesFor(store, common.Genres, common.Covers, acoustId: true));
             }
 
             // An AcoustID with no recording in MusicBrainz (no link, or links to recordings MusicBrainz no longer has)
@@ -145,10 +151,10 @@ internal static class Lookups
             if (!inBuild)
             {
                 results.Add(new Result(Score(match.Score), "fingerprint", gid, null, []));
-                if (results.Count == common.Limit) return new ResultsAnswer(results, Answers.LicensesFor(store, common.Genres, acoustId: true));
+                if (results.Count == common.Limit) return new ResultsAnswer(results, Answers.LicensesFor(store, common.Genres, common.Covers, acoustId: true));
             }
         }
-        return new ResultsAnswer(results, Answers.LicensesFor(store, common.Genres, acoustId: true));
+        return new ResultsAnswer(results, Answers.LicensesFor(store, common.Genres, common.Covers, acoustId: true));
     }
 
     /// <summary>The recordings, or releases, a text search finds. A release that matched the album asked for comes first
@@ -162,10 +168,10 @@ internal static class Lookups
             if (match.Recording < 0)
             {
                 results.Add(new Result(Score(match.Score), "text", null, null,
-                    [Answers.ReleaseOf(store, match.Release, track: null, common.Genres, wholeTrackList: true)]));
+                    [Answers.ReleaseOf(store, match.Release, track: null, common.Genres, common.Covers, wholeTrackList: true)]));
                 continue;
             }
-            var releases = Answers.ReleasesOf(store, match.Recording, common.Genres, common.Releases);
+            var releases = Answers.ReleasesOf(store, match.Recording, common.Genres, common.Covers, common.Releases);
             if (match.Release >= 0 && common.Releases > 0)
             {
                 var mbid = store.ReleaseMbid(match.Release).ToString();
@@ -174,13 +180,13 @@ internal static class Lookups
                     uint? track = null;
                     foreach (var t in store.TracksOf(match.Recording))
                         if (store.Medium(store.Track(t).Medium).Release == match.Release && (track is null || t < track)) track = t;
-                    var matched = Answers.ReleaseOf(store, match.Release, track, common.Genres, wholeTrackList: false);
+                    var matched = Answers.ReleaseOf(store, match.Release, track, common.Genres, common.Covers, wholeTrackList: false);
                     releases = [matched, .. releases.Where(release => release.Mbid != mbid).Take(common.Releases - 1)];
                 }
             }
             results.Add(new Result(Score(match.Score), "text", null, Answers.RecordingOf(store, match.Recording, common.Genres), releases));
         }
-        return new ResultsAnswer(results, Answers.LicensesFor(store, common.Genres));
+        return new ResultsAnswer(results, Answers.LicensesFor(store, common.Genres, common.Covers));
     }
 
     /// <summary>Scores to four places: more says nothing.</summary>

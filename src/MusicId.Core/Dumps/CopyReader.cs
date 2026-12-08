@@ -159,6 +159,16 @@ public sealed class CopyReader
         return value;
     }
 
+    /// <summary>A whole-number column that can pass 32 bits, such as a Cover Art Archive image's id; 0 for null.</summary>
+    public long Long(int column)
+    {
+        var raw = Raw(column);
+        if (raw is [(byte)'\\', (byte)'N']) return 0;
+        if (!Utf8Parser.TryParse(raw, out long value, out var used) || used != raw.Length)
+            throw new InvalidDataException($"Row {Rows:N0}, column {column + 1}, isn't a number: {System.Text.Encoding.UTF8.GetString(raw)}");
+        return value;
+    }
+
     /// <summary>A UUID column, as its 16 bytes in the order they're written (so they sort as the text does).</summary>
     public (ulong Hi, ulong Lo) Uuid(int column)
     {

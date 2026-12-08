@@ -35,7 +35,15 @@ Not used: `mbdump-edit` (16 GB), `mbdump-editor`, `mbdump-stats`, `mbdump-cdstub
 `mbdump-documentation`, `mbdump-wikidocs`.
 
 The cover-art dump is **CC BY-NC-SA 3.0 US**, like tags: MusicBrainz's download page and the export script both put it
-under that license, and its `COPYING` says so. So "this release has a front cover" is NC-SA data, the same as genres.
+under that license, and its `COPYING` says so. So "this release has a front cover" is NC-SA data, the same as genres,
+and answers name it in `licenses.cover`.
+
+music-id reads three of its tables: `art_type` (to find the type named `Front`), `cover_art` (each image's id, a
+number past 32 bits, and its release) and `cover_art_type` (each image's types). A release has a front cover when one
+of its images is of type Front; its release group has one when any of its releases has. `image_type` and
+`release_group_cover_art` aren't needed: the Archive's own release-group address picks the group's image. In the
+20261205 export: 7,765,365 images; 3,986,131 of 5,986,825 releases (67%) have a front cover, and 477,523 more (8%)
+can show their release group's.
 
 ### Archive layout
 
@@ -144,8 +152,8 @@ Measured on the export `20261205-002220`, on an 8-core, 16-thread PC with 64 GB 
 | Tracks | 59,422,336 |
 | Artists | 3,061,239 |
 | Files built | 9.0 GB, of which the search files 1.3 GB |
-| Time | 3.2 minutes, most of it decoding mbdump on all 16 threads |
-| Memory at the peak | 14.2 GB (the working set, which counts the built files read back for the search files) |
+| Time | 3.0 minutes, most of it decoding mbdump on all 16 threads; the cover-art index adds a few seconds |
+| Memory at the peak | 14.6 GB (the working set, which counts the built files read back for the search files) |
 
 The biggest files are the tracks (1.6 GB), the recordings (1.3 GB), the tracks' MBIDs (0.9 GB), the recordings' MBID
 index with merged MBIDs (0.9 GB) and the strings (0.9 GB, each kept once). The ISRCs (6.7 million) and the artists' sort

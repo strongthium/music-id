@@ -163,11 +163,13 @@ public sealed class ServerTests : IAsyncLifetime
             Assert.Equal(json.GetProperty("results").ToString(), same.GetProperty("results").ToString());
 
             // Options: the limit, no genres, no releases, and the length check.
-            var (_, one, _) = await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint, duration = 180, limit = 1, genres = false, releases = 0 }));
+            var (_, one, _) = await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint, duration = 180, limit = 1, genres = false, covers = false, releases = 0 }));
             var only = Assert.Single(one.GetProperty("results").EnumerateArray());
             Assert.Equal(0, only.GetProperty("releases").GetArrayLength());
             Assert.False(only.GetProperty("recording").TryGetProperty("genres", out _));
             Assert.False(one.GetProperty("licenses").TryGetProperty("genres", out _));
+            Assert.False(one.GetProperty("licenses").TryGetProperty("cover", out _));
+            Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint, covers = "yes" }))).Code);
             Assert.Equal(0, (await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint, duration = 400 }))).Json.GetProperty("results").GetArrayLength());
             Assert.Equal(2, (await SendAsync(http, HttpMethod.Post, "/v1/lookup", Body(new { fingerprint }))).Json.GetProperty("results").GetArrayLength());
 
@@ -415,7 +417,10 @@ public sealed class ServerTests : IAsyncLifetime
             Assert.Equal("eng", release.GetProperty("language").GetString());
             Assert.Equal("Latn", release.GetProperty("script").GetString());
             Assert.False(release.GetProperty("medium").TryGetProperty("title", out _));
-            Assert.False(release.GetProperty("cover").TryGetProperty("front", out _));
+            Assert.True(release.GetProperty("cover").GetProperty("front").GetBoolean());
+            Assert.Equal("https://coverartarchive.org/release/22222222-0000-4000-8000-000000000100/front-500",
+                release.GetProperty("cover").GetProperty("thumbnails").GetProperty("500").GetString());
+            Assert.Equal("CC-BY-NC-SA-3.0", json.GetProperty("licenses").GetProperty("cover").GetString());
             Assert.False(release.TryGetProperty("media", out _));
             Assert.Equal("CC0-1.0", json.GetProperty("licenses").GetProperty("musicbrainz").GetString());
             Assert.Equal("CC-BY-NC-SA-3.0", json.GetProperty("licenses").GetProperty("genres").GetString());
@@ -425,10 +430,13 @@ public sealed class ServerTests : IAsyncLifetime
             var (_, merged, _) = await SendAsync(http, HttpMethod.Get, "/v1/recording/11111111-0000-4000-8000-00000000dead");
             Assert.Equal("11111111-0000-4000-8000-000000005000", merged.GetProperty("recording").GetProperty("mbid").GetString());
 
-            var (_, plain, _) = await SendAsync(http, HttpMethod.Get, "/v1/recording/11111111-0000-4000-8000-000000005000?genres=false&releases=1");
+            var (_, plain, _) = await SendAsync(http, HttpMethod.Get, "/v1/recording/11111111-0000-4000-8000-000000005000?genres=false&covers=false&releases=1");
             Assert.False(plain.GetProperty("recording").TryGetProperty("genres", out _));
             Assert.Equal(1, plain.GetProperty("releases").GetArrayLength());
             Assert.False(plain.GetProperty("licenses").TryGetProperty("genres", out _));
+            Assert.False(plain.GetProperty("releases")[0].GetProperty("cover").TryGetProperty("front", out _));
+            Assert.False(plain.GetProperty("licenses").TryGetProperty("cover", out _));
+            Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(http, HttpMethod.Get, "/v1/recording/11111111-0000-4000-8000-000000005000?covers=perhaps")).Code);
 
             var (releaseCode, whole, _) = await SendAsync(http, HttpMethod.Get, "/v1/release/22222222-0000-4000-8000-000000000100");
             Assert.Equal(HttpStatusCode.OK, releaseCode);

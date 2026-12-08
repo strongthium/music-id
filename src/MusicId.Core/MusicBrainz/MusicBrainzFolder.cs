@@ -4,7 +4,8 @@ namespace Strongthium.MusicId.MusicBrainz;
 
 /// <summary>A MusicBrainz export in the downloads folder, ready to build from.</summary>
 /// <param name="Derived">mbdump-derived.tar.bz2, for genres; null when it isn't downloaded, and isn't on its way.</param>
-public sealed record FetchedExport(string Name, string Core, string? Derived);
+/// <param name="Covers">mbdump-cover-art-archive.tar.bz2, for front covers; the same.</param>
+public sealed record FetchedExport(string Name, string Core, string? Derived, string? Covers = null);
 
 /// <summary>
 /// Where the MusicBrainz builds are, in the data folder: <c>musicbrainz/&lt;export&gt;/</c>, one folder a build, and
@@ -15,6 +16,7 @@ public static partial class MusicBrainzFolder
 {
     public const string CoreFile = "mbdump.tar.bz2";
     public const string DerivedFile = "mbdump-derived.tar.bz2";
+    public const string CoversFile = "mbdump-cover-art-archive.tar.bz2";
     private const string CurrentFile = "current";
     private const string NextFolder = "next";
 
@@ -35,8 +37,8 @@ public static partial class MusicBrainzFolder
     }
 
     /// <summary>The newest export in the downloads folder (laid out as music-id-fetch lays it out) whose core file has
-    /// been downloaded and checked: a file under its own name has been. Its derived file is waited for while it's still
-    /// being downloaded (a .part file), and left out when it isn't being downloaded at all.</summary>
+    /// been downloaded and checked: a file under its own name has been. Its derived and cover-art files are waited for
+    /// while they're still being downloaded (a .part file), and left out when they aren't being downloaded at all.</summary>
     public static FetchedExport? Newest(string downloads)
     {
         var root = Path.Combine(downloads, "musicbrainz");
@@ -45,10 +47,9 @@ public static partial class MusicBrainzFolder
         {
             var core = Path.Combine(folder, CoreFile);
             var derived = Path.Combine(folder, DerivedFile);
-            if (!File.Exists(core)) continue;
-            if (File.Exists(derived)) return new FetchedExport(Path.GetFileName(folder), core, derived);
-            if (File.Exists(derived + ".part")) continue;
-            return new FetchedExport(Path.GetFileName(folder), core, null);
+            var covers = Path.Combine(folder, CoversFile);
+            if (!File.Exists(core) || File.Exists(derived + ".part") || File.Exists(covers + ".part")) continue;
+            return new FetchedExport(Path.GetFileName(folder), core, File.Exists(derived) ? derived : null, File.Exists(covers) ? covers : null);
         }
         return null;
     }
@@ -57,7 +58,8 @@ public static partial class MusicBrainzFolder
     public static bool IsNewer(FetchedExport export, Manifest? current) =>
         current is null
         || string.CompareOrdinal(export.Name, current.Export) > 0
-        || (export.Name == current.Export && export.Derived is not null && !current.Genres);
+        || (export.Name == current.Export && export.Derived is not null && !current.Genres)
+        || (export.Name == current.Export && export.Covers is not null && !current.Covers);
 
     /// <summary>Builds an export beside the build in use, and makes it the one in use once it's finished. Returns its
     /// folder.</summary>
@@ -69,7 +71,7 @@ public static partial class MusicBrainzFolder
         if (Directory.Exists(next)) Directory.Delete(next, recursive: true);
         try
         {
-            MusicBrainzBuilder.Build(export.Name, export.Core, export.Derived, next, progress, cancel);
+            MusicBrainzBuilder.Build(export.Name, export.Core, export.Derived, next, progress, cancel, export.Covers);
         }
         catch
         {

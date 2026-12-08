@@ -84,10 +84,16 @@ public struct ReleaseRecord
     public ushort MediumCount;
     public ushort Country;     // into the manifest's countries; 0 for none
     public byte Status;        // into the manifest's statuses; 0 for none
-    public byte Flags;
+    public byte Flags;         // FrontCover, GroupFrontCover
     public ushort Language;    // into the manifest's languages; 0 for none
     public ushort Script;      // into the manifest's scripts; 0 for none
     public ushort Reserved;
+
+    /// <summary>In <see cref="Flags"/>: the release has a front cover at the Cover Art Archive.</summary>
+    public const byte FrontCover = 1;
+
+    /// <summary>In <see cref="Flags"/>: a release of its release group has one, which the Archive gives for the group.</summary>
+    public const byte GroupFrontCover = 2;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -127,7 +133,8 @@ public struct GenreLink
 public sealed class Manifest
 {
     // 2: tagging fields (ISRCs, sort names, language, script, disc titles, track MBIDs and artists). 3: the search files.
-    public const int CurrentFormat = 3;
+    // 4: front covers, from the Cover Art Archive's index (ReleaseRecord.Flags).
+    public const int CurrentFormat = 4;
     public const string FileName = "manifest.json";
 
     public int FormatVersion { get; set; } = CurrentFormat;
@@ -141,6 +148,9 @@ public sealed class Manifest
     public long Tracks { get; set; }
     public long Artists { get; set; }
     public bool Genres { get; set; }
+    /// <summary>Whether the Cover Art Archive's index was read, so that each release says whether it has a front cover.</summary>
+    public bool Covers { get; set; }
+    public long FrontCovers { get; set; }
     public List<string> Statuses { get; set; } = [];
     public List<string> PrimaryTypes { get; set; } = [];
     public List<string> SecondaryTypes { get; set; } = [];

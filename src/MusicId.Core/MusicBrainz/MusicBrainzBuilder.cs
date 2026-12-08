@@ -9,7 +9,8 @@ namespace Strongthium.MusicId.MusicBrainz;
 
 /// <summary>
 /// Builds music-id's MusicBrainz files from an export: <c>mbdump.tar.bz2</c> (CC0) and, for genres,
-/// <c>mbdump-derived.tar.bz2</c>. Each is read once, as a stream, straight out of the bzip2 and the tar, keeping only the
+/// <c>mbdump-derived.tar.bz2</c>, and for which releases have a front cover, <c>mbdump-cover-art-archive.tar.bz2</c>.
+/// Each is read once, as a stream, straight out of the bzip2 and the tar, keeping only the
 /// columns answers need. MusicBrainz's row ids are turned into record indexes at the end, so the order of the tables
 /// doesn't matter. The files go in a folder of their own, and the manifest is written last.
 /// </summary>
@@ -26,9 +27,11 @@ public sealed class MusicBrainzBuilder
     public MusicBrainzBuilder(CancellationToken cancel = default) => this.cancel = cancel;
 
     /// <summary>Builds from the export's files into <paramref name="folder"/>, which should be empty.</summary>
-    public static Manifest Build(string export, string coreFile, string? derivedFile, string folder, IProgress<double>? progress = null, CancellationToken cancel = default)
+    public static Manifest Build(string export, string coreFile, string? derivedFile, string folder, IProgress<double>? progress = null,
+        CancellationToken cancel = default, string? coversFile = null)
     {
-        var total = new FileInfo(coreFile).Length + (derivedFile is null ? 0 : new FileInfo(derivedFile).Length);
+        var total = new FileInfo(coreFile).Length + (derivedFile is null ? 0 : new FileInfo(derivedFile).Length)
+            + (coversFile is null ? 0 : new FileInfo(coversFile).Length);
         long done = 0;
         var builder = new MusicBrainzBuilder(cancel);
         var watch = Stopwatch.StartNew();
@@ -39,6 +42,12 @@ public sealed class MusicBrainzBuilder
         {
             using var derived = Open(derivedFile);
             builder.ReadDerived(derived, () => progress?.Report((double)(done + derived.CompressedRead) / total));
+            done += new FileInfo(derivedFile).Length;
+        }
+        if (coversFile is not null)
+        {
+            using var covers = Open(coversFile);
+            builder.ReadCovers(covers, () => progress?.Report((double)(done + covers.CompressedRead) / total));
         }
         return builder.Write(export, folder, watch);
     }
@@ -66,6 +75,10 @@ public sealed class MusicBrainzBuilder
     private readonly Column<RawTag> recordingTags = new(), groupTags = new();
     private readonly Dictionary<int, string> countryCodes = [], formats = [], languages = [], scripts = [], statuses = [], primaryTypes = [], secondaryTypes = [], tags = [];
     private readonly List<string> genres = [];
+    private readonly Column<(long Id, int Release)> coverRows = new();
+    private readonly Column<(long Id, int Type)> coverTypes = new();
+    private int frontType = -1;
+    private bool coversRead;
 
     private record struct RawCreditName(int Credit, int Position, int Artist, uint Name, uint Join);
     private record struct RawMedium(int Release, int Position, int Format, int TrackCount, uint Name);
@@ -159,6 +172,23 @@ public sealed class MusicBrainzBuilder
         }),
     }, progress);
 
+    /// <summary>Reads, from mbdump-cover-art-archive's tar, which images each release has at the Cover Art Archive, and
+    /// which of them are front covers. The images themselves stay there.</summary>
+    public void ReadCovers(Stream tar, Action? progress = null)
+    {
+        ReadTables(tar, new Dictionary<string, (int Columns, Action<CopyReader> Row)>
+        {
+            ["mbdump/cover_art_archive.art_type"] = (2, r =>
+            {
+                if (r.Text(1).SequenceEqual("Front"u8)) frontType = r.Int(0);
+            }),
+            ["mbdump/cover_art_archive.cover_art"] = (2, r => coverRows.Add((r.Long(0), r.Int(1)))),
+            ["mbdump/cover_art_archive.cover_art_type"] = (2, r => coverTypes.Add((r.Long(0), r.Int(1)))),
+        }, progress);
+        if (frontType < 0) throw new InvalidDataException("This MusicBrainz export's cover-art index has no Front type.");
+        coversRead = true;
+    }
+
     private void ReadTables(Stream stream, Dictionary<string, (int Columns, Action<CopyReader> Row)> tables, Action? progress)
     {
         var tar = new TarReader(stream);
@@ -197,6 +227,32 @@ public sealed class MusicBrainzBuilder
             progress?.Invoke();
         }
         if (left.Count > 0) throw new InvalidDataException($"This MusicBrainz export has no {string.Join(", ", left.Order())}.");
+    }
+
+    /// <summary>Marks the releases with a front cover at the Cover Art Archive, and those whose release group has one on
+    /// any of its releases (<see cref="ReleaseRecord.Flags"/>).</summary>
+    private void Covers(ReleaseRecord[] records, Manifest manifest)
+    {
+        var fronts = new HashSet<long>();
+        foreach (var (id, type) in coverTypes)
+            if (type == frontType) fronts.Add(id);
+        coverTypes.Release();
+        long front = 0;
+        foreach (var (id, release) in coverRows)
+        {
+            var r = releases.Find(release);
+            if (r < 0 || !fronts.Contains(id) || (records[r].Flags & ReleaseRecord.FrontCover) != 0) continue;
+            records[r].Flags |= ReleaseRecord.FrontCover;
+            front++;
+        }
+        coverRows.Release();
+        var groupFront = new bool[groups.Count];
+        foreach (ref readonly var record in records.AsSpan())
+            if ((record.Flags & ReleaseRecord.FrontCover) != 0 && record.Group != uint.MaxValue) groupFront[record.Group] = true;
+        foreach (ref var record in records.AsSpan())
+            if (record.Group != uint.MaxValue && groupFront[record.Group]) record.Flags |= ReleaseRecord.GroupFrontCover;
+        manifest.Covers = true;
+        manifest.FrontCovers = front;
     }
 
     private static Gid Gid(CopyReader r, int column)
@@ -307,6 +363,7 @@ public sealed class MusicBrainzBuilder
             };
         }
         releaseRows.Release();
+        if (coversRead) Covers(releaseRecords, manifest);
         foreach (var e in events)
         {
             var r = releases.Find(e.Release);

@@ -39,11 +39,18 @@ the release more than once).
         "position": 1, "number": "1", "title": "Song One", "length": 214000, "mbid": "77777777-0000-4000-8000-000000009001",
         "artists": [ { "mbid": "aaaaaaaa-0000-4000-8000-000000000001", "name": "Ada Band", "join": "", "sort_name": "Ada Band" } ]
       },
-      "cover": { "url": "https://coverartarchive.org/release/22222222-0000-4000-8000-000000000100/front" },
+      "cover": {
+        "front": true, "url": "https://coverartarchive.org/release/22222222-0000-4000-8000-000000000100/front",
+        "thumbnails": {
+          "250": "https://coverartarchive.org/release/22222222-0000-4000-8000-000000000100/front-250",
+          "500": "https://coverartarchive.org/release/22222222-0000-4000-8000-000000000100/front-500",
+          "1200": "https://coverartarchive.org/release/22222222-0000-4000-8000-000000000100/front-1200"
+        }
+      },
       "genres": [ { "name": "rock", "count": 12 } ]
     }
   ],
-  "licenses": { "musicbrainz": "CC0-1.0", "genres": "CC-BY-NC-SA-3.0" }
+  "licenses": { "musicbrainz": "CC0-1.0", "genres": "CC-BY-NC-SA-3.0", "cover": "CC-BY-NC-SA-3.0" }
 }
 ```
 
@@ -53,6 +60,7 @@ the release more than once).
 |---|---|
 | `?releases=n` | how many releases, 0 to 100; 10 by default |
 | `?genres=false` | leaves genres out, and their license |
+| `?covers=false` | leaves out whether each release has a front cover, and its license |
 
 ## GET /v1/release/{mbid}
 
@@ -79,11 +87,11 @@ no `medium` or `track`, since it isn't about one track.
       …
     ]
   },
-  "licenses": { "musicbrainz": "CC0-1.0", "genres": "CC-BY-NC-SA-3.0" }
+  "licenses": { "musicbrainz": "CC0-1.0", "genres": "CC-BY-NC-SA-3.0", "cover": "CC-BY-NC-SA-3.0" }
 }
 ```
 
-`?genres=false` leaves genres out. The recordings in a track list have no genres.
+`?genres=false` leaves genres out, and `?covers=false` the front-cover flags. The recordings in a track list have no genres.
 
 ## MBIDs
 
@@ -117,7 +125,7 @@ that one, with its own MBID, so the `mbid` in the answer can differ from the one
 | `label`, `catalog`, `barcode` | its label, catalog number and barcode |
 | `medium` | the medium the track is on: its `position`, how many media the release has (`count`), its `format` (such as `CD` or `Digital Media`), how many `tracks` it has, and its own `title`, when it has one (a disc's subtitle) |
 | `track` | the track: its `position` on the medium, its `number` as printed (such as `A1`), its `title` and `length`, its own `mbid`, and its `artists`, which can differ from the recording's |
-| `cover` | the `url` of the release's front cover in the Cover Art Archive. music-id doesn't know whether there is one: when there isn't, the address answers `404` |
+| `cover` | the release's front cover in the Cover Art Archive. `front` says whether the release has one, from the Archive's index (left out with `covers: false`, or when the MusicBrainz data was built without `mbdump-cover-art-archive`); `url` is its address, which answers `404` when there's none; `thumbnails`, when there is one, are its smaller sizes by width in pixels (`250`, `500`, `1200`); `group_url`, when the release has none but another release of its group does, is the release group's front cover. The images stay at the Archive: music-id gives their addresses |
 | `genres` | the genres of its release group |
 | `media` | in a release's own answer, and a search by album: every medium, with its `track_list` |
 

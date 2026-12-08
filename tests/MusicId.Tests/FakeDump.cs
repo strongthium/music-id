@@ -6,8 +6,10 @@ namespace Strongthium.MusicId.Tests;
 
 /// <summary>
 /// The made-up MusicBrainz export in Data/dump: one COPY text file a table, as the real export has them, made into a
-/// tar here, in the real order. Data/dump-core.tar.bz2 and dump-derived.tar.bz2 are the same files, tarred by GNU tar
-/// and compressed by bzip2, for the whole way from the downloaded file.
+/// tar here, in the real order. Data/dump-core.tar.bz2, dump-derived.tar.bz2 and dump-covers.tar.bz2 are the same
+/// files, tarred by GNU tar and compressed by bzip2, for the whole way from the downloaded file. In the cover-art index,
+/// First Album has a front cover and a back; Best Of Ada Band only a back; Live Bootleg none, though First Album, of
+/// its release group, has one.
 /// </summary>
 internal static class FakeDump
 {
@@ -42,11 +44,12 @@ internal static class FakeDump
 
     /// <summary>Builds the export into a folder, and opens it. <paramref name="change"/> can change the core part's files,
     /// as for <see cref="Tar"/>.</summary>
-    public static MusicBrainzStore Build(string folder, bool genres = true, Func<string, string, string?>? change = null)
+    public static MusicBrainzStore Build(string folder, bool genres = true, Func<string, string, string?>? change = null, bool covers = true)
     {
         var builder = new MusicBrainzBuilder();
         builder.ReadCore(Tar("core", change));
         if (genres) builder.ReadDerived(Tar("derived"));
+        if (covers) builder.ReadCovers(Tar("covers"));
         builder.Write(Export, folder);
         return new MusicBrainzStore(folder);
     }

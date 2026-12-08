@@ -115,9 +115,9 @@ internal static class ApiServer
                 if (!Allowed(context, "GET")) await NotAllowedAsync(context, "GET");
                 else if (!Guid.TryParseExact(path[prefix.Length..], "D", out var mbid))
                     await WriteAsync(context, StatusCodes.Status400BadRequest, new Api.Failure("that isn't an MBID: it's a UUID like 5b11f4ce-a62d-471e-81fc-a69a8278c7da"));
-                else if (Options(request, out var genres, out var releases) is { } problem)
+                else if (Options(request, out var genres, out var covers, out var releases) is { } problem)
                     await WriteAsync(context, StatusCodes.Status400BadRequest, new Api.Failure(problem));
-                else await EntityAsync(context, state, prefix == "/v1/recording/", mbid, genres, releases);
+                else await EntityAsync(context, state, prefix == "/v1/recording/", mbid, genres, covers, releases);
                 return;
             }
             await WriteAsync(context, StatusCodes.Status404NotFound, new Api.Failure("not found: the API is under /v1/"));
@@ -226,7 +226,7 @@ internal static class ApiServer
 
     /// <summary>A recording or a release by its MBID (merged MBIDs too), once the MusicBrainz data is built: that's
     /// before the whole first build is ready.</summary>
-    private static Task EntityAsync(HttpContext context, ServerState state, bool recording, Guid mbid, bool genres, int releases)
+    private static Task EntityAsync(HttpContext context, ServerState state, bool recording, Guid mbid, bool genres, bool covers, int releases)
     {
         var store = state.MusicBrainz;
         if (store is null || !store.TryAcquire())
@@ -240,8 +240,8 @@ internal static class ApiServer
             if (index < 0)
                 return WriteAsync(context, StatusCodes.Status404NotFound, new Api.Failure($"MusicBrainz export {store.Manifest.Export} has no {(recording ? "recording" : "release")} {mbid}"));
             return recording
-                ? WriteAsync(context, StatusCodes.Status200OK, Answers.ForRecording(store, index, genres, releases))
-                : WriteAsync(context, StatusCodes.Status200OK, Answers.ForRelease(store, index, genres));
+                ? WriteAsync(context, StatusCodes.Status200OK, Answers.ForRecording(store, index, genres, covers, releases))
+                : WriteAsync(context, StatusCodes.Status200OK, Answers.ForRelease(store, index, genres, covers));
         }
         finally
         {
@@ -249,15 +249,20 @@ internal static class ApiServer
         }
     }
 
-    /// <summary>The query's options: <c>genres=false</c> leaves genres out, and <c>releases=n</c> changes how many
-    /// releases a recording lists (10 by default).</summary>
-    private static string? Options(HttpRequest request, out bool genres, out int releases)
+    /// <summary>The query's options: <c>genres=false</c> leaves genres out, <c>covers=false</c> the front-cover flags,
+    /// and <c>releases=n</c> changes how many releases a recording lists (10 by default).</summary>
+    private static string? Options(HttpRequest request, out bool genres, out bool covers, out int releases)
     {
         genres = true;
+        covers = true;
         releases = Answers.DefaultReleases;
         if (request.Query.TryGetValue("genres", out var g))
         {
             if (!bool.TryParse(g.ToString(), out genres)) return "genres is true or false";
+        }
+        if (request.Query.TryGetValue("covers", out var c))
+        {
+            if (!bool.TryParse(c.ToString(), out covers)) return "covers is true or false";
         }
         if (request.Query.TryGetValue("releases", out var r))
         {

@@ -23,6 +23,7 @@ data is.
 | `limit` | how many results, 1 to 25; 5 by default |
 | `releases` | how many releases each recording lists, 0 to 100; 10 by default |
 | `genres` | `false` leaves genres out, and their license |
+| `covers` | `false` leaves out whether each release has a front cover, and its license |
 
 ## The answer
 
@@ -36,7 +37,7 @@ data is.
       "releases": [ { "mbid": "22222222-0000-4000-8000-000000000100", "title": "First Album", "medium": { … }, "track": { … }, … } ]
     }
   ],
-  "licenses": { "musicbrainz": "CC0-1.0", "genres": "CC-BY-NC-SA-3.0" }
+  "licenses": { "musicbrainz": "CC0-1.0", "genres": "CC-BY-NC-SA-3.0", "cover": "CC-BY-NC-SA-3.0" }
 }
 ```
 

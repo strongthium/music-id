@@ -275,7 +275,9 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
         }
         if (!MusicBrainzFolder.IsNewer(export, state.MusicBrainz?.Manifest)) return false;
 
-        logger.LogInformation("Building the MusicBrainz data from export {Export}{Genres}...", export.Name, export.Derived is null ? ", without genres (mbdump-derived isn't downloaded)" : "");
+        logger.LogInformation("Building the MusicBrainz data from export {Export}{Genres}{Covers}...", export.Name,
+            export.Derived is null ? ", without genres (mbdump-derived isn't downloaded)" : "",
+            export.Covers is null ? ", without front covers (mbdump-cover-art-archive isn't downloaded)" : "");
         var started = DateTimeOffset.UtcNow;
         var percent = 0.0;
         Report(building: (export.Name, 0));

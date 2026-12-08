@@ -26,7 +26,8 @@ acoustid/2026/2026-12/2026-12-05-fingerprint-update.jsonl.gz, …
 ```
 
 - **MusicBrainz:** the newest export there with `mbdump.tar.bz2`. With `mbdump-derived.tar.bz2` too, the answers have
-  genres; without it they don't.
+  genres; with `mbdump-cover-art-archive.tar.bz2`, each release says whether it has a front cover. Without them, they
+  don't.
 - **AcoustID:** the days there, in order, from the first. For now music-id replays AcoustID's own daily files, which is
   why the downloads are so big; it will take AcoustID's data already in its own condensed form, when that's published,
   and the API won't change for it.
@@ -97,9 +98,9 @@ Measured on an 8-core, 16-thread PC with 64 GB of memory, the data on a hard dis
 | **Downloaded** | 8.5 GB | 423 GB |
 | **Built** | 9.0 GB | 199.1 GB: the fingerprints 154.1 GB, the tables 7.3 GB, the index 36.1 GB, and 1.6 GB of tables for patching it |
 | **While rebuilding** | twice that, for a moment: the new export beside the one in use | a second copy of the index's tables (about 6.5 GB), while a patch is rolled in |
-| **First build** | 3.2 minutes | 2 hours 40 minutes replaying, then 54 minutes indexing |
-| **Memory at the peak** | 14.2 GB | 38.5 GB, while indexing |
-| **Each update** | the whole export again, twice a week: 3.2 minutes | each day, about 15 seconds: 8 opening the tables, a second or two replaying, 2.5 patching (2026-12-05, 15,236 new fingerprints). The patch: 184 MB after one day, most of it every term's list length; about 0.3 GB by the time it's rolled in (estimated) |
+| **First build** | 3.0 minutes | 2 hours 40 minutes replaying, then 54 minutes indexing |
+| **Memory at the peak** | 14.6 GB | 38.5 GB, while indexing |
+| **Each update** | the whole export again, twice a week: 3.0 minutes | each day, about 15 seconds: 8 opening the tables, a second or two replaying, 2.5 patching (2026-12-05, 15,236 new fingerprints). The patch: 184 MB after one day, most of it every term's list length; about 0.3 GB by the time it's rolled in (estimated) |
 | **Rolling the patch in** | | 35 seconds and 1.4 GB of memory, onto an SSD, every two weeks or so |
 | **Holds** | 41.3 million recordings, 6.0 million releases, 59.4 million tracks | 95.2 million fingerprints on 76.2 million AcoustIDs, 27.0 million links to recordings |
 

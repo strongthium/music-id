@@ -51,7 +51,7 @@ public sealed class MusicBrainzTests
     {
         using var folder = new WorkFolder();
         using var store = FakeDump.Build(Path.Combine(folder.Path, "build"));
-        var answer = Answers.ForRecording(store, store.FindRecording(SongOne), genres: true, releases: 10);
+        var answer = Answers.ForRecording(store, store.FindRecording(SongOne), genres: true, covers: true, releases: 10);
 
         Assert.Equal(SongOne.ToString(), answer.Recording.Mbid);
         Assert.Equal("Song One", answer.Recording.Title);
@@ -79,8 +79,9 @@ public sealed class MusicBrainzTests
         Assert.Equal("77777777-0000-4000-8000-000000009001", album.Track!.Mbid);
         Assert.Equal((1, "1", "Song One", 214000L), (album.Track.Position, album.Track.Number, album.Track.Title, album.Track.Length!.Value));
         Assert.Equal(answer.Recording.Artists, album.Track.Artists!);
-        Assert.Equal($"https://coverartarchive.org/release/{FirstAlbum}/front", album.Cover.Url);
-        Assert.Null(album.Cover.Front);
+        // A front cover, with the Archive's smaller sizes.
+        var cover = $"https://coverartarchive.org/release/{FirstAlbum}/front";
+        Assert.Equal(new Answers.Cover(true, cover, new Answers.Thumbnails(cover + "-250", cover + "-500", cover + "-1200")), album.Cover);
         Assert.Equal([new Answers.Genre("rock", 12)], album.Genres!);
         Assert.Null(album.Media);
 
@@ -93,11 +94,17 @@ public sealed class MusicBrainzTests
         Assert.Null(compilation.Label);
         Assert.Null(compilation.Barcode);
         Assert.Equal("Digital Media", compilation.Medium!.Format);
+        // Only a back cover, and none in its release group.
+        Assert.Equal(new Answers.Cover(false, $"https://coverartarchive.org/release/{BestOf}/front"), compilation.Cover);
 
         var bootleg = answer.Releases[2];
         Assert.Equal("1999", bootleg.Date);
         Assert.Null(bootleg.Country);
         Assert.Null(bootleg.Barcode); // an empty barcode
+        // No images of its own, but its release group has a front cover.
+        Assert.Equal(new Answers.Cover(false, $"https://coverartarchive.org/release/{Bootleg}/front",
+            GroupUrl: "https://coverartarchive.org/release-group/33333333-0000-4000-8000-000000000010/front"), bootleg.Cover);
+        Assert.Equal("CC-BY-NC-SA-3.0", answer.Licenses.Cover);
         Assert.Null(bootleg.Medium!.Format);
         Assert.Equal("A1", bootleg.Track!.Number);
         Assert.Null(bootleg.Language);
@@ -105,7 +112,7 @@ public sealed class MusicBrainzTests
         // The live track is credited to both artists, though its recording is credited to the band alone.
         Assert.Equal(["Ada Band", "Bea Singer"], bootleg.Track.Artists!.Select(artist => artist.Name));
 
-        Assert.Equal(new Answers.Licenses("CC0-1.0", "CC-BY-NC-SA-3.0"), answer.Licenses);
+        Assert.Equal(new Answers.Licenses("CC0-1.0", "CC-BY-NC-SA-3.0", Cover: "CC-BY-NC-SA-3.0"), answer.Licenses);
     }
 
     [Fact]
@@ -128,7 +135,7 @@ public sealed class MusicBrainzTests
     {
         using var folder = new WorkFolder();
         using var store = FakeDump.Build(Path.Combine(folder.Path, "build"));
-        var answer = Answers.ForRecording(store, store.FindRecording(SongOne), genres: false, releases: 1);
+        var answer = Answers.ForRecording(store, store.FindRecording(SongOne), genres: false, covers: true, releases: 1);
         Assert.Null(answer.Recording.Genres);
         Assert.Null(answer.Releases.Single().Genres);
         Assert.Null(answer.Licenses.Genres);
@@ -139,7 +146,7 @@ public sealed class MusicBrainzTests
     {
         using var folder = new WorkFolder();
         using var store = FakeDump.Build(Path.Combine(folder.Path, "build"));
-        var release = Answers.ForRelease(store, store.FindRelease(FirstAlbum), genres: true).Release;
+        var release = Answers.ForRelease(store, store.FindRelease(FirstAlbum), genres: true, covers: true).Release;
 
         Assert.Null(release.Medium);
         Assert.Null(release.Track);
@@ -161,9 +168,28 @@ public sealed class MusicBrainzTests
         using var folder = new WorkFolder();
         using var store = FakeDump.Build(Path.Combine(folder.Path, "build"), genres: false);
         Assert.False(store.Manifest.Genres);
-        var answer = Answers.ForRecording(store, store.FindRecording(SongOne), genres: true, releases: 10);
+        var answer = Answers.ForRecording(store, store.FindRecording(SongOne), genres: true, covers: true, releases: 10);
         Assert.Null(answer.Recording.Genres);
         Assert.Null(answer.Licenses.Genres);
+    }
+
+    [Fact]
+    public void Covers_left_out_or_not_in_the_export_give_only_the_address()
+    {
+        using var folder = new WorkFolder();
+        using (var store = FakeDump.Build(Path.Combine(folder.Path, "with")))
+        {
+            var answer = Answers.ForRecording(store, store.FindRecording(SongOne), genres: true, covers: false, releases: 10);
+            Assert.All(answer.Releases, release => Assert.Equal(new Answers.Cover(null, $"https://coverartarchive.org/release/{release.Mbid}/front"), release.Cover));
+            Assert.Null(answer.Licenses.Cover);
+        }
+        using (var store = FakeDump.Build(Path.Combine(folder.Path, "without"), covers: false))
+        {
+            Assert.False(store.Manifest.Covers);
+            var answer = Answers.ForRecording(store, store.FindRecording(SongOne), genres: true, covers: true, releases: 10);
+            Assert.All(answer.Releases, release => Assert.Null(release.Cover.Front));
+            Assert.Null(answer.Licenses.Cover);
+        }
     }
 
     [Fact]
@@ -172,9 +198,11 @@ public sealed class MusicBrainzTests
         using var folder = new WorkFolder();
         var progress = new List<double>();
         var manifest = MusicBrainzBuilder.Build(FakeDump.Export, Path.Combine(FakeDump.Data, "dump-core.tar.bz2"), Path.Combine(FakeDump.Data, "dump-derived.tar.bz2"),
-            Path.Combine(folder.Path, "build"), new SyncProgress(progress.Add), TestContext.Current.CancellationToken);
+            Path.Combine(folder.Path, "build"), new SyncProgress(progress.Add), TestContext.Current.CancellationToken, Path.Combine(FakeDump.Data, "dump-covers.tar.bz2"));
         Assert.Equal(2, manifest.Recordings);
         Assert.True(manifest.Genres);
+        Assert.True(manifest.Covers);
+        Assert.Equal(1, manifest.FrontCovers);
         Assert.NotEmpty(progress);
         Assert.Equal(1.0, progress[^1], 3);
         using var store = new MusicBrainzStore(Path.Combine(folder.Path, "build"));
@@ -225,15 +253,22 @@ public sealed class MusicBrainzTests
         Assert.Equal("20261202-001001", MusicBrainzFolder.Newest(folder.Path)!.Name); // its genres are still on their way
 
         File.Delete(Path.Combine(root, "20261205-002220", "mbdump-derived.tar.bz2.part"));
+        File.WriteAllText(Path.Combine(root, "20261205-002220", "mbdump-cover-art-archive.tar.bz2.part"), "");
+        Assert.Equal("20261202-001001", MusicBrainzFolder.Newest(folder.Path)!.Name); // and its covers
+
+        File.Move(Path.Combine(root, "20261205-002220", "mbdump-cover-art-archive.tar.bz2.part"), Path.Combine(root, "20261205-002220", "mbdump-cover-art-archive.tar.bz2"));
         var newest = MusicBrainzFolder.Newest(folder.Path)!;
         Assert.Equal("20261205-002220", newest.Name);
         Assert.Null(newest.Derived); // not being downloaded: built without genres
+        Assert.EndsWith("mbdump-cover-art-archive.tar.bz2", newest.Covers);
 
         Assert.True(MusicBrainzFolder.IsNewer(newest, null));
         Assert.True(MusicBrainzFolder.IsNewer(newest, new Manifest { Export = "20261202-001001" }));
-        Assert.False(MusicBrainzFolder.IsNewer(newest, new Manifest { Export = "20261205-002220" }));
+        Assert.False(MusicBrainzFolder.IsNewer(newest, new Manifest { Export = "20261205-002220", Covers = true }));
         Assert.True(MusicBrainzFolder.IsNewer(newest with { Derived = "x" }, new Manifest { Export = "20261205-002220", Genres = false }));
         Assert.False(MusicBrainzFolder.IsNewer(newest with { Derived = "x" }, new Manifest { Export = "20261209-000000", Genres = false }));
+        Assert.True(MusicBrainzFolder.IsNewer(newest, new Manifest { Export = "20261205-002220", Covers = false })); // built again with covers
+        Assert.False(MusicBrainzFolder.IsNewer(newest, new Manifest { Export = "20261205-002220", Covers = true }));
     }
 
     [Fact]
