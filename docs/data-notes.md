@@ -241,6 +241,20 @@ AcoustID tracks with tags, every one with its text; `state/meta-locations.bin` 3
 Giving the index its tags (`tags.bin`, 0.9 GB) took 4 seconds. Of the 52,526,897 AcoustIDs with no link to
 MusicBrainz, 44,335,919 (84%) have tags now.
 
+Read again on 2026-12-08 keeping every `track_meta` row, every creation and `updated` time, and the tags exactly as
+sent: 24 minutes (several days parsed at once), with 3.1 GB of memory at the peak, and the same counts.
+
+**Nothing lost, checked.** Every key in AcoustID's own files of the last 30 days replayed (2026-11-06 to 2026-12-05),
+taking its newest row, compared field by field with the replay's tables, the fingerprints' values decoded from the
+archive: 446,358 fingerprints (their values, length, creation time and day), 355,951 tracks, 446,358
+`track_fingerprint` rows, 275,229 links, 1,303,919 sets of tags and 1,674,110 `track_meta` rows, `updated` times
+included. Not one differs.
+
+**A day in music-id's own form** (`acoustid-yyyy-MM-dd.day`, see `CondensedDay`) holds every row of the day's six
+tables: 26.3 MB for 2026-12-05 against AcoustID's 68.8 MB (38%), 23.7 MB for 2026-12-04 (39%), 72.1 MB for
+2016-11-02 (39%), 1.74 GB for 2011-09-19 (38%). Replaying it gives the very tables replaying AcoustID's own files
+gives; the tests check that byte for byte.
+
 `track_puid`: old MusicDNS PUIDs. Not used.
 
 ### Sizes
