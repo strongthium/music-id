@@ -119,7 +119,10 @@ public static class AcoustIdPublisher
             var stored = Path.Combine(target, relative.Replace('/', Path.DirectorySeparatorChar)) + (pack ? ".br" : "");
             Directory.CreateDirectory(Path.GetDirectoryName(stored)!);
             if (pack) Pack(source, stored);
-            else File.Copy(source, stored, overwrite: true);
+            // An archive segment is never written again once made, so on the same drive it's linked, not copied: the
+            // 154 GB of fingerprints aren't stored twice. Anything that can still change is copied.
+            else if (!(relative.StartsWith("archive/", StringComparison.Ordinal) && HardLink.TryCreate(stored, source)))
+                File.Copy(source, stored, overwrite: true);
             files.Add(Describe(stored, $"{name}/{relative}{(pack ? ".br" : "")}", pack ? "br" : null, pack ? new FileInfo(source).Length : null) with { Path = relative });
             progress?.Invoke($"Base: {relative}");
         }

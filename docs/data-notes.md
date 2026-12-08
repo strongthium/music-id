@@ -260,6 +260,8 @@ GB; the replay's tables, 17.6 GB, stored with Brotli as 5.0 GB (`meta-locations.
 `track-meta.bin` 28%, `tracks.bin` 63%); the submitted tags 3.9 GB, already compressed; the index 38.8 GB as 34.9 GB,
 since its 30.8 GB of term lists don't compress. About 198 GB in all, against 431 GB of downloads and a replay of hours;
 about 163 GB without the index, once copies can build it on an ordinary machine. Packing the tables took 25 minutes.
+That's the download's size. On the publisher's own drive the archive isn't stored twice, because the published
+archive's files are hard links to the data folder's, and its segments are never written again once made.
 
 `track_puid`: old MusicDNS PUIDs. Not used.
 

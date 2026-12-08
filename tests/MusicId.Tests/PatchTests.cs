@@ -307,6 +307,23 @@ public sealed class PatchTests
         Assert.True(condensedBytes < jsonBytes, $"{condensedBytes:N0} bytes in music-id's form against {jsonBytes:N0} in AcoustID's");
     }
 
+    [Fact]
+    public void A_hard_link_is_the_same_file_and_taking_it_away_leaves_the_file()
+    {
+        using var work = new WorkFolder();
+        var original = Path.Combine(work.Path, "fp-00001.dat");
+        File.WriteAllBytes(original, [1, 2, 3, 4]);
+        var link = Path.Combine(work.Path, "published", "fp-00001.dat");
+        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+        Assert.True(HardLink.TryCreate(link, original));
+        Assert.Equal(File.ReadAllBytes(original), File.ReadAllBytes(link));
+
+        // Published again: the old link gives way to a new one.
+        Assert.True(HardLink.TryCreate(link, original));
+        Directory.Delete(Path.Combine(work.Path, "published"), recursive: true);
+        Assert.Equal([1, 2, 3, 4], File.ReadAllBytes(original));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

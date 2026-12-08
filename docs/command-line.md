@@ -101,7 +101,8 @@ music-id publish <folder> [--base] [settings]
 Writes the AcoustID data in music-id's own form into `<folder>/acoustid/`, for other copies to start from with
 `--acoustid-from`: a base the first time, or with `--base`, then each day replayed since the last time. music-id has to
 be stopped on that data folder, so the data stays still, and AcoustID's daily files for those days have to be in the
-downloads. See [Publishing the AcoustID data](the-data.md#publishing-the-acoustid-data).
+downloads. On the same drive as the data folder, the fingerprint archive isn't copied: each of its files is a hard link
+to the data folder's, so it takes no room and no time. See [Publishing the AcoustID data](the-data.md#publishing-the-acoustid-data).
 
 ```
 Published into D:\published: the base through 2026-12-05 (191.2 GB), and 3 days after it.
