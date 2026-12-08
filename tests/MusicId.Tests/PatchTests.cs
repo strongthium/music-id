@@ -1,0 +1,348 @@
+using System.IO.Compression;
+using System.Text;
+using Strongthium.MusicId.AcoustId;
+
+namespace Strongthium.MusicId.Tests;
+
+/// <summary>
+/// The daily patch: an index brought up to date with a patch has to answer exactly as one built in full from the same
+/// days, and merging the patch has to give the same files as building in full.
+/// </summary>
+public sealed class PatchTests
+{
+    static readonly DateOnly Day1 = new(2011, 8, 19);
+    static readonly string[] Indexed = ["tracks.bin", "links.bin", "terms.bin", "counts.bin", "directory.bin",
+        "update-tracks.bin", "update-docs.bin", "update-links.bin", "update-loose.bin"];
+
+    [Theory]
+    [InlineData(1, 1, 12)]
+    [InlineData(2, 4, 12)]
+    [InlineData(3, 9, 14)]
+    [InlineData(4, 2, 10)]
+    public void A_patched_index_answers_as_one_built_in_full_and_merges_into_the_same_files(int seed, int split, int days)
+    {
+        using var work = new WorkFolder();
+        var downloads = Path.Combine(work.Path, "downloads");
+        var simulation = new Simulation(seed);
+        simulation.Write(downloads, days);
+        var cancel = TestContext.Current.CancellationToken;
+
+        // Built in full through the split day, then patched twice: halfway, then to the end.
+        var patched = Path.Combine(work.Path, "patched");
+        var index = AcoustIdFolder.Build(patched, downloads, null, cancel, Day1.AddDays(split - 1));
+        Assert.False(IsPatch(index!));
+        var halfway = Day1.AddDays((split + days) / 2 - 1);
+        var first = AcoustIdFolder.Build(patched, downloads, null, cancel, halfway);
+        Assert.True(IsPatch(first!));
+        Assert.Equal(halfway, Manifest(patched, first!).Through);
+        var last = AcoustIdFolder.Build(patched, downloads, null, cancel);
+        Assert.True(IsPatch(last!));
+        Assert.Equal(Path.GetDirectoryName(first), Path.GetDirectoryName(last));   // the same index, a new patch
+        Assert.Equal(last, AcoustIdFolder.Current(patched));
+
+        var full = Path.Combine(work.Path, "full");
+        var built = AcoustIdFolder.Build(full, downloads, null, cancel, Day1.AddDays(days - 1))!;
+        Assert.False(IsPatch(built));
+
+        using (var patchedStore = new AcoustIdStore(last!, AcoustIdFolder.ArchiveFolder(patched)))
+        using (var fullStore = new AcoustIdStore(built, AcoustIdFolder.ArchiveFolder(full)))
+        {
+            Assert.Equal(fullStore.Manifest.Through, patchedStore.Manifest.Through);
+            Assert.Equal(fullStore.Manifest.Docs, patchedStore.Manifest.Docs);
+            Assert.Equal(fullStore.Manifest.Fingerprints, patchedStore.Manifest.Fingerprints);
+            Assert.True(patchedStore.PatchManifest!.NewDocs > 0);
+            SameAnswers(simulation, fullStore, patchedStore);
+        }
+
+        // Merged, the patch gives the files a full build gives, and the old index and patch can go.
+        var merged = AcoustIdFolder.Merge(patched, null, cancel)!;
+        Assert.False(IsPatch(merged));
+        Assert.Equal(merged, AcoustIdFolder.Current(patched));
+        foreach (var file in Indexed)
+            Assert.True(File.ReadAllBytes(Path.Combine(built, file)).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(merged, file))), $"{file} differs");
+        SameDocs(full, built, patched, merged);
+        AcoustIdFolder.RemoveOld(patched, merged);
+        Assert.False(Directory.Exists(Path.GetDirectoryName(last)));
+        Assert.Empty(Directory.EnumerateFiles(AcoustIdChanges.Folder(AcoustIdFolder.Root(patched))));
+
+        // And the merged index is patched again from there.
+        simulation.Write(downloads, days + 2);
+        var again = AcoustIdFolder.Build(patched, downloads, null, cancel);
+        Assert.True(IsPatch(again!));
+        Assert.Equal(merged, Path.GetDirectoryName(again));
+        var fresh = Path.Combine(work.Path, "fresh");
+        var rebuilt = AcoustIdFolder.Build(fresh, downloads, null, cancel)!;
+        Assert.False(IsPatch(rebuilt));
+        using var againStore = new AcoustIdStore(again!, AcoustIdFolder.ArchiveFolder(patched));
+        using var rebuiltStore = new AcoustIdStore(rebuilt, AcoustIdFolder.ArchiveFolder(fresh));
+        SameAnswers(simulation, rebuiltStore, againStore);
+    }
+
+    [Fact]
+    public void A_merge_undone_is_built_in_full_and_still_answers_the_same()
+    {
+        using var work = new WorkFolder();
+        var downloads = Path.Combine(work.Path, "downloads");
+        // The first made-up days that undo a merge.
+        var simulation = Enumerable.Range(1, 50).Select(seed => new Simulation(seed) { Unmerges = true })
+            .First(s => { s.Write(Path.Combine(work.Path, "try"), 10); return s.Undone > 0; });
+        simulation.Write(downloads, 10);
+        var cancel = TestContext.Current.CancellationToken;
+
+        var patched = Path.Combine(work.Path, "patched");
+        AcoustIdFolder.Build(patched, downloads, null, cancel, Day1.AddDays(2));
+        var last = AcoustIdFolder.Build(patched, downloads, null, cancel)!;
+        Assert.False(IsPatch(last));   // the undone merge can't be patched
+        var full = Path.Combine(work.Path, "full");
+        var built = AcoustIdFolder.Build(full, downloads, null, cancel)!;
+        using var a = new AcoustIdStore(last, AcoustIdFolder.ArchiveFolder(patched));
+        using var b = new AcoustIdStore(built, AcoustIdFolder.ArchiveFolder(full));
+        SameAnswers(simulation, b, a);
+    }
+
+    [Fact]
+    public void An_index_from_before_patches_gets_their_tables_and_a_broken_patch_is_made_again()
+    {
+        using var work = new WorkFolder();
+        var downloads = Path.Combine(work.Path, "downloads");
+        var simulation = new Simulation(11);
+        simulation.Write(downloads, 6);
+        var cancel = TestContext.Current.CancellationToken;
+        var data = Path.Combine(work.Path, "data");
+        var index = AcoustIdFolder.Build(data, downloads, null, cancel, Day1.AddDays(2))!;
+
+        // As an older music-id left it: no update tables, and no changes saved.
+        foreach (var file in Directory.EnumerateFiles(index, "update*")) File.Delete(file);
+        Directory.Delete(AcoustIdChanges.Folder(AcoustIdFolder.Root(data)), recursive: true);
+        var patch = AcoustIdFolder.Build(data, downloads, null, cancel)!;
+        Assert.True(IsPatch(patch));
+        Assert.Equal(index, Path.GetDirectoryName(patch));
+
+        // A patch that can't be opened is dropped, and the next refresh makes it again.
+        File.WriteAllText(Path.Combine(patch, "dead.bin"), "x");
+        var settings = new Settings { DataFolder = data, Downloads = downloads };
+        var state = new ServerState();
+        using (var manager = new DataManager(settings, state, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance))
+        {
+            manager.Load();
+            Assert.Equal(index, state.AcoustId!.Folder);
+            Assert.True(AcoustIdFolder.HasWork(data, downloads));
+            Assert.True(manager.BuildIfNewer(cancel));
+            Assert.True(IsPatch(state.AcoustId!.Folder));
+            Assert.Equal(Day1.AddDays(5), state.Data.AcoustId!.Through);
+        }
+    }
+
+    /// <summary>The same docs: only where each data folder's archive keeps a fingerprint differs.</summary>
+    static void SameDocs(string expectedData, string expected, string actualData, string actual)
+    {
+        using var a = new AcoustIdStore(expected, AcoustIdFolder.ArchiveFolder(expectedData));
+        using var b = new AcoustIdStore(actual, AcoustIdFolder.ArchiveFolder(actualData));
+        Assert.Equal(a.Docs, b.Docs);
+        for (int doc = 0; doc < a.Docs; doc++)
+        {
+            Assert.Equal((a.FingerprintId(doc), a.Track(doc), a.Length(doc), a.Count(doc)), (b.FingerprintId(doc), b.Track(doc), b.Length(doc), b.Count(doc)));
+            uint[] x = new uint[a.Count(doc)], y = new uint[b.Count(doc)];
+            a.Read(doc, x);
+            b.Read(doc, y);
+            Assert.Equal(x, y);
+        }
+    }
+
+    static bool IsPatch(string folder) => File.Exists(Path.Combine(folder, AcoustIdPatchManifest.FileName));
+
+    static AcoustIdManifest Manifest(string data, string folder)
+    {
+        using var store = new AcoustIdStore(folder, AcoustIdFolder.ArchiveFolder(data));
+        return store.Manifest;
+    }
+
+    /// <summary>Every fingerprint the days gave, whole, noisy and cut, finds the same answers in both, with the same
+    /// shared term counts for each fingerprint.</summary>
+    static void SameAnswers(Simulation simulation, AcoustIdStore expected, AcoustIdStore actual)
+    {
+        int found = 0;
+        foreach (var (values, length) in simulation.Songs())
+            foreach (var query in new[] { values, AcoustIdTests.Noisy(values, length), values[(values.Length / 3)..] })
+            {
+                var terms = Matching.ExtractQuery(query);
+                Assert.Equal(HitsByFingerprint(expected, terms), HitsByFingerprint(actual, terms));
+                foreach (var duration in new int?[] { null, length })
+                {
+                    var want = expected.Search(query, duration);
+                    var got = actual.Search(query, duration);
+                    Assert.Equal(want.Count, got.Count);
+                    for (int i = 0; i < want.Count; i++)
+                    {
+                        Assert.Equal(want[i].Score, got[i].Score);
+                        Assert.Equal(want[i].AcoustId, got[i].AcoustId);
+                        Assert.Equal(want[i].FingerprintId, got[i].FingerprintId);
+                        Assert.Equal(want[i].Recordings, got[i].Recordings);
+                    }
+                    found += want.Count;
+                }
+            }
+        Assert.True(found > 0, "the queries should find something");
+    }
+
+    static SortedDictionary<int, int> HitsByFingerprint(AcoustIdStore store, uint[] terms)
+    {
+        var hits = new Dictionary<int, int>();
+        store.CountHits(terms, hits);
+        var byId = new SortedDictionary<int, int>();
+        foreach (var (doc, count) in hits) byId.Add(store.FingerprintId(doc), count);
+        return byId;
+    }
+
+    /// <summary>
+    /// Made-up AcoustID days with what real ones have: new tracks, fingerprints and links every day; merges, also of
+    /// tracks merged into before; fingerprints sent again, changed, or moved to another track; links counted again,
+    /// disabled and enabled again; and rows naming a track whose own row comes a day or two later.
+    /// </summary>
+    sealed class Simulation(int seed)
+    {
+        readonly Random random = new(seed);
+        readonly List<int> seen = [];
+        readonly Dictionary<int, int> mergedInto = [];
+        readonly Dictionary<int, int> mergedOn = [];
+        readonly Dictionary<int, int> attached = [];
+        readonly Dictionary<int, (uint[] Values, int Length)> fingerprints = [];
+        readonly Dictionary<(int Track, Guid Mbid), (int Count, bool Disabled)> links = [];
+        readonly Dictionary<int, List<string>> later = [];
+        readonly Dictionary<(int Day, string Table), List<string>> rows = [];
+        int nextTrack = 1, nextFingerprint = 1, nextSong = 1, days;
+
+        /// <summary>Whether some days undo a merge, which a patch can't follow.</summary>
+        public bool Unmerges { get; init; }
+
+        /// <summary>The track whose merge was undone, if any.</summary>
+        public int Undone { get; private set; }
+
+        static readonly Guid[] Recordings = Enumerable.Range(1, 9).Select(n => Guid.Parse($"bbbbbbbb-0000-4000-8000-{n:D12}")).ToArray();
+
+        static Guid Gid(int track) => Guid.Parse($"aaaaaaaa-0000-4000-8000-{track:D12}");
+
+        public IEnumerable<(uint[] Values, int Length)> Songs() => fingerprints.Values;
+
+        void Row(int day, string table, string json)
+        {
+            if (!rows.TryGetValue((day, table), out var list)) rows[(day, table)] = list = [];
+            list.Add(json);
+        }
+
+        string TrackRow(int id, int newId) =>
+            $"{{\"id\":{id},\"gid\":\"{Gid(id)}\"{(newId != 0 ? $",\"new_id\":{newId}" : "")},\"created\":\"2011-08-19T10:00:00+00:00\"}}";
+
+        int Root(int t)
+        {
+            for (int hops = 0; hops < 100 && mergedInto.TryGetValue(t, out var next); hops++) t = next;
+            return t;
+        }
+
+        int AnyTrack() => seen[random.Next(seen.Count)];
+
+        void Day(int day)
+        {
+            if (later.Remove(day, out var waiting)) foreach (var json in waiting) Row(day, "track", json);
+
+            // New tracks, one of them only named today and given its row a day or two later.
+            for (int i = random.Next(2, 5); i > 0; i--)
+            {
+                int id = nextTrack++;
+                seen.Add(id);
+                Row(day, "track", TrackRow(id, 0));
+            }
+            int pending = nextTrack++;
+            int comes = day + 1 + random.Next(2);
+            if (!later.TryGetValue(comes, out var list)) later[comes] = list = [];
+            list.Add(TrackRow(pending, 0));
+
+            // New fingerprints, some sent again later or changed, some moved to another track.
+            for (int i = random.Next(3, 7); i > 0; i--)
+            {
+                int id = nextFingerprint++;
+                var song = (AcoustIdTests.Song(seed * 1000 + nextSong++, 300 + random.Next(600)), 120 + random.Next(200));
+                fingerprints[id] = song;
+                Row(day, "fingerprint", FingerprintRow(id, song));
+                int track = random.Next(8) == 0 ? pending : AnyTrack();
+                attached[id] = track;
+                Row(day, "track_fingerprint", $"{{\"track_id\":{track},\"fingerprint_id\":{id},\"submission_count\":1,\"created\":\"2011-08-19T10:00:00+00:00\"}}");
+            }
+            if (day > 1 && random.Next(2) == 0)
+            {
+                int id = random.Next(1, nextFingerprint);
+                if (random.Next(2) == 0) fingerprints[id] = (AcoustIdTests.Song(seed * 1000 + nextSong++, 400), fingerprints[id].Length);
+                Row(day, "fingerprint", FingerprintRow(id, fingerprints[id]));
+            }
+            if (day > 1 && random.Next(2) == 0)
+            {
+                int id = random.Next(1, nextFingerprint), track = AnyTrack();
+                attached[id] = track;
+                Row(day, "track_fingerprint", $"{{\"track_id\":{track},\"fingerprint_id\":{id},\"submission_count\":2,\"created\":\"2011-08-19T10:00:00+00:00\"}}");
+            }
+
+            // Merges of one root into another: now and then into a track merged into before, so chains form.
+            if (day > 1)
+                for (int i = random.Next(3); i > 0; i--)
+                {
+                    int from = AnyTrack(), into = AnyTrack();
+                    if (mergedInto.ContainsKey(from) || Root(into) == from) continue;
+                    mergedInto[from] = into;
+                    mergedOn[from] = day;
+                    Row(day, "track", TrackRow(from, into));
+                }
+            // Undone: a merge of the first days, of a track with a fingerprint of its own.
+            if (Unmerges && day == 6 && mergedInto.Keys.FirstOrDefault(t => mergedOn[t] <= 3 && attached.ContainsValue(t)) is var undone and > 0)
+            {
+                mergedInto.Remove(undone);
+                Undone = undone;
+                Row(day, "track", TrackRow(undone, 0));
+            }
+
+            // Links: new ones (also on merged tracks and on the track not given its row yet), counted again, disabled,
+            // enabled again.
+            for (int i = random.Next(1, 5); i > 0; i--)
+            {
+                int track = random.Next(10) == 0 ? pending : AnyTrack();
+                var key = (track, Recordings[random.Next(Recordings.Length)]);
+                links[key] = (links.TryGetValue(key, out var was) ? was.Count + 1 : 1 + random.Next(3), false);
+                Row(day, "track_mbid", LinkRow(key));
+            }
+            if (links.Count > 0 && random.Next(2) == 0)
+            {
+                var key = links.Keys.ElementAt(random.Next(links.Count));
+                links[key] = (links[key].Count, !links[key].Disabled);
+                Row(day, "track_mbid", LinkRow(key));
+            }
+        }
+
+        static string FingerprintRow(int id, (uint[] Values, int Length) song) =>
+            $"{{\"id\":{id},\"fingerprint\":[{string.Join(",", song.Values.Select(v => unchecked((int)v)))}],\"length\":{song.Length},\"created\":\"2011-08-19T10:00:00+00:00\"}}";
+
+        string LinkRow((int Track, Guid Mbid) key)
+        {
+            var (count, disabled) = links[key];
+            return $"{{\"track_id\":{key.Track},\"mbid\":\"{key.Mbid}\",\"submission_count\":{count}{(disabled ? ",\"disabled\":true" : "")},\"created\":\"2011-08-19T10:00:00+00:00\"}}";
+        }
+
+        /// <summary>Writes the days up to <paramref name="through"/>, making those not made yet.</summary>
+        public void Write(string downloads, int through)
+        {
+            for (; days < through; days++) Day(days + 1);
+            for (int day = 1; day <= through; day++)
+            {
+                var date = Day1.AddDays(day - 1);
+                var folder = Path.Combine(downloads, "acoustid", $"{date:yyyy}", $"{date:yyyy-MM}");
+                Directory.CreateDirectory(folder);
+                foreach (var table in new[] { "track", "fingerprint", "track_fingerprint", "track_mbid", "meta", "track_meta", "track_puid" })
+                {
+                    var path = Path.Combine(folder, $"{date:yyyy-MM-dd}-{table}-update.jsonl.gz");
+                    if (File.Exists(path)) continue;
+                    using var gzip = new GZipStream(File.Create(path), CompressionLevel.Fastest);
+                    var text = rows.TryGetValue((day, table), out var list) ? string.Join("\n", list) + "\n" : "";
+                    gzip.Write(Encoding.UTF8.GetBytes(text));
+                }
+            }
+        }
+    }
+}

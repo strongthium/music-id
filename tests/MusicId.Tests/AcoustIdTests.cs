@@ -330,8 +330,9 @@ public sealed class AcoustIdTests
         Assert.NotEmpty(Assert.Single(after.Search(Song(500, 900), 300)).Recordings);
         Assert.Empty(Assert.Single(after.Search(Song(300, 900), 240)).Recordings);
         Assert.Equal(second, AcoustIdFolder.Current(data));
+        Assert.Equal(first, Path.GetDirectoryName(second));   // the new days are a patch of the index
         AcoustIdFolder.RemoveOld(data, second);
-        Assert.False(Directory.Exists(first));
+        Assert.True(Directory.Exists(first));
     }
 
     [Fact]

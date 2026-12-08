@@ -20,7 +20,7 @@ before there's any data, and `music-id status` says the same in words.
     "acoustid": { "through": "2026-12-05", "fingerprints": 95222388 },
     "built": "2026-12-07T03:12:00Z",
     "refreshing": false,
-    "last_refresh": { "at": "2026-12-07T09:40:00Z", "ok": true, "message": "Replayed AcoustID through 2026-12-05 in 3.1 minutes." }
+    "last_refresh": { "at": "2026-12-07T09:40:00Z", "ok": true, "message": "Replayed AcoustID through 2026-12-05 and patched the index in 9 seconds." }
   },
   "sources": [
     { "name": "MusicBrainz", "license": "CC0-1.0", "credit": "Music data from MusicBrainz (https://musicbrainz.org), made available by the MetaBrainz Foundation under CC0 1.0.", "url": "https://musicbrainz.org", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/" },
@@ -37,7 +37,7 @@ before there's any data, and `music-id status` says the same in words.
 | `version` | the version of music-id answering |
 | `ready` | `true` once both the MusicBrainz and the AcoustID data are built, so that every request answers. It stays `true` while newer data is built |
 | `data.musicbrainz` | the MusicBrainz build in use: its export's name (the time MusicBrainz made it, UTC), and how many recordings and releases it has. Left out until it's built |
-| `data.acoustid` | the AcoustID index in use: the last day of AcoustID's it has, and how many fingerprints it searches. Left out until it's built |
+| `data.acoustid` | the AcoustID index in use, with its patch: the last day of AcoustID's they have, and how many fingerprints they search. Left out until it's built |
 | `data.built` | when the MusicBrainz build in use was made |
 | `data.refreshing` | `true` while newer data is downloaded or built, beside the data in use, which goes on answering |
 | `data.last_refresh` | how the last refresh went, once there has been one: when, whether it worked, and what it did or why it failed. A failure leaves the data in use as it was |
@@ -49,7 +49,7 @@ before there's any data, and `music-id status` says the same in words.
 
 | Field | |
 |---|---|
-| `stage` | what it's doing, for a program to test: `waiting` (nothing to build from yet, or about to start), `downloading` (a MusicBrainz export), `musicbrainz` (building MusicBrainz's data), `acoustid` (replaying AcoustID's days, or indexing them) |
+| `stage` | what it's doing, for a program to test: `waiting` (nothing to build from yet, or about to start), `downloading` (a MusicBrainz export), `musicbrainz` (building MusicBrainz's data), `acoustid` (replaying AcoustID's days, and patching or building the index; or merging the patch into a new index) |
 | `message` | the same in a sentence, for people |
 | `percent` | how far along it is, from 0 to 100, when that's known |
 

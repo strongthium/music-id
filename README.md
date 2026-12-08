@@ -197,8 +197,11 @@ The data is kept up to date while the server runs; every half hour it looks for 
   come, MusicBrainz is asked for its latest export, and a newer one is downloaded, checked against its `SHA256SUMS` and
   built. When it isn't out yet, it's asked again three hours later. It downloads only into the data folder's own
   downloads: a folder given with `--downloads` is music-id-fetch's to keep up to date, and is only read.
-- **AcoustID:** for now, the AcoustID days in the downloads folder are replayed as they arrive. music-id will take
-  AcoustID's data already in its own condensed form, when that's published; the API won't change for it.
+- **AcoustID:** for now, the AcoustID days in the downloads folder are replayed as they arrive, and the index is patched
+  with them: only what those days changed is looked at, so a day takes seconds, not the hour a whole index takes, and
+  lookups answer exactly as from a whole index. Every two months or so the patch is merged into a new index in the
+  background. music-id will take AcoustID's data already in its own condensed form, when that's published; the API
+  won't change for it.
 - Each new build is made beside the data in use and switched to once it's finished. A download or build that fails
   leaves the data in use as it was, and `last_refresh` in `GET /v1/status` says what happened.
 
@@ -304,7 +307,8 @@ music-id isn't made by, or connected with, the MetaBrainz Foundation or AcoustID
 AcoustID's days are replayed as they're downloaded, in order, into music-id's own tables: every fingerprint, track and
 link AcoustID has published, with merges and disabled links, kept in about 14 bits a value instead of 32 and checked as
 it's written. Every fingerprint is indexed for lookups, under its AcoustID, matched and scored as AcoustID does, whether
-or not its AcoustID links to MusicBrainz yet. A replay that's stopped continues where it stopped.
+or not its AcoustID links to MusicBrainz yet. A replay that's stopped continues where it stopped. New days patch the
+index rather than build it again.
 
 What's in the files, and how they're laid out, is written down in [docs/data-notes.md](docs/data-notes.md).
 

@@ -56,7 +56,7 @@ public struct DocRecord
     public ushort Reserved;
 }
 
-/// <summary>An AcoustID with at least one link: its gid and its links in links.bin.</summary>
+/// <summary>An AcoustID with fingerprints or links: its gid and its links in links.bin.</summary>
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
 public struct IndexTrack
 {
@@ -64,6 +64,26 @@ public struct IndexTrack
     public int Id;           // AcoustID's track id
     public uint FirstLink;
     public int LinkCount;
+}
+
+/// <summary>An enabled link as an index found it, before the links of a track were combined: kept beside the index
+/// (<c>update-links.bin</c>, in the order of its tracks) so that a patch can combine a track's links again without reading
+/// every link.</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
+public struct SourceLink
+{
+    public int IndexTrack;   // index into tracks.bin
+    public int Track;        // the AcoustID track the link names, before merges
+    public Gid Mbid;
+    public int SubmissionCount;
+}
+
+/// <summary>A key and the number it maps to, in files sorted by key.</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
+public struct KeyValue
+{
+    public int Key;
+    public int Value;
 }
 
 /// <summary>A recording an AcoustID links to, with how many submissions said so.</summary>

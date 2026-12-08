@@ -1,16 +1,25 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace Strongthium.MusicId.AcoustId;
 
 /// <summary>
 /// Where the AcoustID data lives in the data folder: <c>acoustid/state</c> and <c>acoustid/archive</c> (the replay,
-/// kept and added to), and <c>acoustid/index/</c> (built beside the one in use, then switched to, as the MusicBrainz
-/// builds are).
+/// kept and added to), and <c>acoustid/index/</c>: indexes, each built beside the one in use and then switched to (as
+/// the MusicBrainz builds are), and inside the one in use, the patch of the days since it was built
+/// (<see cref="IndexPatch"/>), made again after each refresh and switched to the same way. Once a patch has grown to
+/// about 1% of its index, it's merged into a new index (<see cref="Merge"/>).
 /// </summary>
 public static class AcoustIdFolder
 {
     const string CurrentFile = "current";
     const string NextFolder = "next";
+    const string PatchFile = "patch";
+    const string PatchNextFolder = "patch-next";
+
+    /// <summary>A patch is merged into a new index once it adds, drops or moves this many docs, or 1% of the index's,
+    /// whichever is more.</summary>
+    public const long MergeAfterChanges = 10_000;
 
     public static string Root(string dataFolder) => Path.Combine(dataFolder, "acoustid");
 
@@ -19,25 +28,73 @@ public static class AcoustIdFolder
     static string IndexRoot(string dataFolder) => Path.Combine(Root(dataFolder), "index");
 
     /// <summary>The index in use, or null.</summary>
-    public static string? Current(string dataFolder)
+    static string? CurrentIndex(string dataFolder) => Pointed(IndexRoot(dataFolder), CurrentFile);
+
+    /// <summary>The folder a pointer file in <paramref name="folder"/> names, when it's there.</summary>
+    static string? Pointed(string folder, string file)
     {
-        var pointer = Path.Combine(IndexRoot(dataFolder), CurrentFile);
+        var pointer = Path.Combine(folder, file);
         if (!File.Exists(pointer)) return null;
         var name = File.ReadAllText(pointer).Trim();
-        var folder = Path.Combine(IndexRoot(dataFolder), name);
-        return name.Length > 0 && !name.Contains("..") && Directory.Exists(folder) ? folder : null;
+        var target = Path.Combine(folder, name);
+        return name.Length > 0 && !name.Contains("..") && name.IndexOfAny(['/', '\\']) < 0 && Directory.Exists(target) ? target : null;
     }
 
-    public static AcoustIdManifest? CurrentManifest(string dataFolder)
+    static void Point(string folder, string file, string name)
     {
-        var folder = Current(dataFolder);
-        var path = folder is null ? null : Path.Combine(folder, AcoustIdManifest.FileName);
+        var pointer = Path.Combine(folder, file);
+        File.WriteAllText(pointer + ".new", name + "\n");
+        File.Move(pointer + ".new", pointer, overwrite: true);
+    }
+
+    /// <summary>What's in use, to open with <see cref="AcoustIdStore"/>: the patch of the index in use when it has one,
+    /// or the index itself; or null.</summary>
+    public static string? Current(string dataFolder)
+    {
+        var index = CurrentIndex(dataFolder);
+        if (index is null) return null;
+        var patch = Pointed(index, PatchFile);
+        return patch is not null && File.Exists(Path.Combine(patch, AcoustIdPatchManifest.FileName)) ? patch : index;
+    }
+
+    /// <summary>Stops using the patch of the index in use, when it can't be opened: the next refresh makes it again.</summary>
+    public static void DropPatch(string dataFolder)
+    {
+        if (CurrentIndex(dataFolder) is { } index)
+            try { File.Delete(Path.Combine(index, PatchFile)); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+    }
+
+    static AcoustIdManifest? ReadManifest(string? index)
+    {
+        var path = index is null ? null : Path.Combine(index, AcoustIdManifest.FileName);
         if (path is null || !File.Exists(path)) return null;
         try { return JsonSerializer.Deserialize<AcoustIdManifest>(File.ReadAllText(path), AcoustIdReplay.Json.Options); }
         catch (JsonException) { return null; }
     }
 
-    /// <summary>Whether downloaded days wait to be replayed, or the index in use is behind the replay or of an older
+    static AcoustIdPatchManifest? ReadPatch(string? folder)
+    {
+        var path = folder is null ? null : Path.Combine(folder, AcoustIdPatchManifest.FileName);
+        if (path is null || !File.Exists(path)) return null;
+        try { return JsonSerializer.Deserialize<AcoustIdPatchManifest>(File.ReadAllText(path), AcoustIdReplay.Json.Options); }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>The index in use, with its patch's day and counts when it has one.</summary>
+    public static AcoustIdManifest? CurrentManifest(string dataFolder)
+    {
+        var index = CurrentIndex(dataFolder);
+        var manifest = ReadManifest(index);
+        if (manifest is null) return null;
+        var patch = ReadPatch(Current(dataFolder));
+        return patch is null || patch.Format != AcoustIdPatchManifest.CurrentFormat ? manifest : patch.Apply(manifest);
+    }
+
+    static bool Usable(AcoustIdManifest? manifest, FingerprintCodec codec) =>
+        manifest is not null && manifest.Format == AcoustIdManifest.CurrentFormat && manifest.Codec == codec.Id;
+
+    /// <summary>Whether downloaded days wait to be replayed, or what's in use is behind the replay or of an older
     /// format.</summary>
     public static bool HasWork(string dataFolder, string downloads)
     {
@@ -45,29 +102,99 @@ public static class AcoustIdFolder
         if (DailyFiles.Find(downloads, progress?.Through).Count > 0) return true;
         var manifest = CurrentManifest(dataFolder);
         return progress?.Through is DateOnly through
-            && (manifest is null || manifest.Through != through || manifest.Format != AcoustIdManifest.CurrentFormat || manifest.Codec != FingerprintCodec.Default.Id);
+            && (manifest is null || manifest.Through != through || !Usable(manifest, FingerprintCodec.Default));
     }
 
-    /// <summary>Replays the downloaded days not yet replayed, then builds a new index when there's anything new and
-    /// makes it the one in use. Returns its folder, or null when nothing has been replayed.</summary>
+    /// <summary>
+    /// Replays the downloaded days not yet replayed, then brings what's in use up to date: with a new patch of the index
+    /// in use when it can be patched, or else with a new index, built in full. Returns the folder to open, or null
+    /// when nothing has been replayed.
+    /// </summary>
     public static string? Build(string dataFolder, string downloads, Action<double, string>? progress, CancellationToken cancel, DateOnly? until = null)
     {
         var root = Root(dataFolder);
         using var replay = new AcoustIdReplay(root);
+        var index = CurrentIndex(dataFolder);
+        var indexManifest = ReadManifest(index);
+        bool usable = Usable(indexManifest, replay.Codec);
+
+        // An index built before patches were possible gets the tables they need, while the replay is still where it was.
+        if (usable && !IndexTables.Has(index!) && Pointed(index!, PatchFile) is null && indexManifest!.Through == replay.Through
+            && DailyFiles.Find(downloads, replay.Through, until).Count > 0)
+        {
+            progress?.Invoke(0, "Preparing the fingerprint index for daily patches…");
+            IndexBuilder.AddUpdateTables(replay, index!, null);
+        }
+
         replay.Run(downloads, new Progress(step => progress?.Invoke(step.Fraction * 0.8, step.Message)), cancel, until);
         if (replay.Through is not DateOnly through) return null;
 
         var manifest = CurrentManifest(dataFolder);
-        if (manifest is not null && manifest.Through == through && manifest.Format == AcoustIdManifest.CurrentFormat && manifest.Codec == replay.Codec.Id)
-            return Current(dataFolder);
+        if (manifest is not null && manifest.Through == through && Usable(manifest, replay.Codec)) return Current(dataFolder);
 
+        if (usable && IndexTables.Has(index!) && AcoustIdChanges.Since(root, indexManifest!.Through, through) is { } changes)
+        {
+            var next = Path.Combine(index!, PatchNextFolder);
+            TryDelete(next);
+            try
+            {
+                if (IndexPatch.Build(index!, replay, changes, next, (fraction, message) => progress?.Invoke(0.8 + 0.2 * fraction, message), cancel) is not null)
+                {
+                    var name = Unique(index!, "patch-" + Day(through));
+                    Directory.Move(next, Path.Combine(index!, name));
+                    Point(index!, PatchFile, name);
+                    return Path.Combine(index!, name);
+                }
+            }
+            finally
+            {
+                TryDelete(next);
+            }
+        }
+
+        return BuildIndex(dataFolder, replay, through, false, null, (fraction, message) => progress?.Invoke(0.8 + 0.2 * fraction, message), cancel);
+    }
+
+    /// <summary>Whether the patch in use has grown enough to be merged into a new index.</summary>
+    public static bool ShouldMerge(string dataFolder)
+    {
+        var patch = ReadPatch(Current(dataFolder));
+        var index = ReadManifest(CurrentIndex(dataFolder));
+        return patch is not null && index is not null && patch.Changes >= Math.Max(index.Docs / 100, MergeAfterChanges);
+    }
+
+    /// <summary>
+    /// Merges the patch in use into a new index, and makes it the one in use, without reading the archive: or reading
+    /// it, when the patch doesn't account for every fingerprint the replay has. Returns its folder, or null when there's
+    /// no patch, or the replay has moved on since it was made.
+    /// </summary>
+    public static string? Merge(string dataFolder, Action<double, string>? progress, CancellationToken cancel)
+    {
+        var current = Current(dataFolder);
+        var patch = ReadPatch(current);
+        if (current is null || patch is null) return null;
+        using var replay = new AcoustIdReplay(Root(dataFolder));
+        if (replay.Through != patch.Through) return null;
+        return BuildIndex(dataFolder, replay, patch.Through, true, current, progress, cancel);
+    }
+
+    static string BuildIndex(string dataFolder, AcoustIdReplay replay, DateOnly through, bool merge, string? current, Action<double, string>? progress, CancellationToken cancel)
+    {
         var indexes = IndexRoot(dataFolder);
         Directory.CreateDirectory(indexes);
         var next = Path.Combine(indexes, NextFolder);
-        if (Directory.Exists(next)) Directory.Delete(next, recursive: true);
+        TryDelete(next);
         try
         {
-            IndexBuilder.Build(replay, next, (fraction, message) => progress?.Invoke(0.8 + 0.2 * fraction, message), cancel);
+            AcoustIdManifest? built = null;
+            if (merge)
+                using (var store = new AcoustIdStore(current!, ArchiveFolder(dataFolder)))
+                    built = IndexBuilder.Merge(replay, store, next, progress, cancel);
+            if (built is null)
+            {
+                TryDelete(next);
+                IndexBuilder.Build(replay, next, progress, cancel);
+            }
         }
         catch
         {
@@ -75,28 +202,47 @@ public static class AcoustIdFolder
             throw;
         }
 
-        var name = through.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-        var baseName = name;
-        for (var n = 2; Directory.Exists(Path.Combine(indexes, name)); n++) name = $"{baseName}-{n}";
+        var name = Unique(indexes, Day(through));
         Directory.Move(next, Path.Combine(indexes, name));
-        var pointer = Path.Combine(indexes, CurrentFile);
-        File.WriteAllText(pointer + ".new", name + "\n");
-        File.Move(pointer + ".new", pointer, overwrite: true);
+        Point(indexes, CurrentFile, name);
+        AcoustIdChanges.Prune(Root(dataFolder), through);
         return Path.Combine(indexes, name);
     }
 
-    /// <summary>Deletes the indexes other than the one in use. One still open is left for the next time.</summary>
+    static string Day(DateOnly day) => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    static string Unique(string folder, string name)
+    {
+        var unique = name;
+        for (var n = 2; Directory.Exists(Path.Combine(folder, unique)); n++) unique = $"{name}-{n}";
+        return unique;
+    }
+
+    /// <summary>Deletes the indexes and patches other than <paramref name="keep"/> (what's open: a patch, or an index)
+    /// and its index. One still open is left for the next time; so is one being built.</summary>
     public static void RemoveOld(string dataFolder, string? keep)
     {
         var indexes = IndexRoot(dataFolder);
         if (!Directory.Exists(indexes)) return;
+        static string Full(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var kept = keep is null ? null : Full(keep);
+        var keptIndex = kept is not null && File.Exists(Path.Combine(kept, AcoustIdPatchManifest.FileName)) ? Path.GetDirectoryName(kept) : kept;
         foreach (var folder in Directory.EnumerateDirectories(indexes))
-            if (keep is null || !Path.GetFullPath(folder).Equals(Path.GetFullPath(keep), StringComparison.OrdinalIgnoreCase)) TryDelete(folder);
+        {
+            if (Path.GetFileName(folder) == NextFolder) continue;
+            if (keptIndex is null || !Full(folder).Equals(keptIndex, StringComparison.OrdinalIgnoreCase))
+            {
+                TryDelete(folder);
+                continue;
+            }
+            foreach (var patch in Directory.EnumerateDirectories(folder))
+                if (Path.GetFileName(patch) != PatchNextFolder && !Full(patch).Equals(kept, StringComparison.OrdinalIgnoreCase)) TryDelete(patch);
+        }
     }
 
     static void TryDelete(string folder)
     {
-        try { Directory.Delete(folder, recursive: true); }
+        try { if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
     }
 

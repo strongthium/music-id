@@ -81,23 +81,39 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
         }
         MusicBrainzFolder.RemoveOld(settings.DataFolder, current);
 
-        var index = AcoustIdFolder.Current(settings.DataFolder);
-        if (index is not null)
+        var index = OpenAcoustId();
+        AcoustIdFolder.RemoveOld(settings.DataFolder, index);
+        Report(building: null);
+    }
+
+    /// <summary>Opens the AcoustID data in use: the index and its patch, or the index alone when the patch can't be
+    /// opened (the next refresh makes it again). Returns the folder opened, or null.</summary>
+    private string? OpenAcoustId()
+    {
+        for (var tries = 0; tries < 2; tries++)
         {
+            var index = AcoustIdFolder.Current(settings.DataFolder);
+            if (index is null) return null;
             try
             {
                 SwapAcoustId(new AcoustIdStore(index, AcoustIdFolder.ArchiveFolder(settings.DataFolder)));
                 logger.LogInformation("AcoustID data: through {Through:yyyy-MM-dd}, {Docs:N0} fingerprints of {Tracks:N0} AcoustIDs, built {Built:yyyy-MM-dd HH:mm}",
                     state.AcoustId!.Manifest.Through, state.AcoustId.Manifest.Docs, state.AcoustId.Manifest.Tracks, state.AcoustId.Manifest.Built.ToLocalTime());
+                return index;
             }
             catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
             {
+                if (File.Exists(Path.Combine(index, AcoustIdPatchManifest.FileName)))
+                {
+                    logger.LogWarning("The AcoustID patch in {Folder} can't be used, so the index is opened without it and patched again: {Message}", index, exception.Message);
+                    AcoustIdFolder.DropPatch(settings.DataFolder);
+                    continue;
+                }
                 logger.LogWarning("The AcoustID index in {Folder} can't be used, so it's built again: {Message}", index, exception.Message);
-                index = null;
+                return null;
             }
         }
-        AcoustIdFolder.RemoveOld(settings.DataFolder, index);
-        Report(building: null);
+        return null;
     }
 
     /// <summary>Refreshes now, then every <see cref="LookEvery"/> or when asked, until stopped.</summary>
@@ -201,7 +217,51 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
         var musicBrainz = BuildMusicBrainz(stop);
         if (stop.IsCancellationRequested) return musicBrainz;
         var acoustIdBuilt = BuildAcoustId(stop);
+        if (!stop.IsCancellationRequested && state.AcoustId is not null && AcoustIdFolder.ShouldMerge(settings.DataFolder)) MergeAcoustId(stop);
         return musicBrainz || acoustIdBuilt;
+    }
+
+    /// <summary>Merges the AcoustID patch in use into a new index, beside what's in use, which goes on answering.</summary>
+    private void MergeAcoustId(CancellationToken stop)
+    {
+        var patch = state.AcoustId?.PatchManifest;
+        logger.LogInformation("Merging the AcoustID patch ({Changes:N0} fingerprints added, dropped or moved since {Since:yyyy-MM-dd}) into a new index...",
+            patch?.Changes ?? 0, patch?.BaseThrough);
+        var started = DateTimeOffset.UtcNow;
+        var percent = -1.0;
+        acoustIdBuild = ("Merging the patch into the fingerprint index.", 0);
+        Report(building: null);
+        try
+        {
+            var folder = AcoustIdFolder.Merge(settings.DataFolder, (fraction, message) =>
+            {
+                var rounded = Math.Floor(fraction * 1000) / 10;
+                if (rounded <= percent) return;
+                percent = rounded;
+                acoustIdBuild = (message, rounded);
+                Report(building: null);
+            }, stop);
+            if (folder is null) return;
+            var store = new AcoustIdStore(folder, AcoustIdFolder.ArchiveFolder(settings.DataFolder));
+            var old = state.AcoustId;
+            SwapAcoustId(store);
+            logger.LogInformation("Merged the AcoustID patch into a new index in {Took}: {Docs:N0} fingerprints of {Tracks:N0} AcoustIDs, through {Through:yyyy-MM-dd}",
+                Took(DateTimeOffset.UtcNow - started), store.Manifest.Docs, store.Manifest.Tracks, store.Manifest.Through);
+            if (old is not null) _ = RemoveIndexWhenClosedAsync(old);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            logger.LogInformation("Stopped merging the AcoustID patch; the index and patch in use are as they were.");
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or OutOfMemoryException or System.Text.Json.JsonException)
+        {
+            logger.LogError("Merging the AcoustID patch failed, and the index and patch in use are as they were: {Message}", exception.Message);
+        }
+        finally
+        {
+            acoustIdBuild = null;
+            Report(building: null);
+        }
     }
 
     private bool BuildMusicBrainz(CancellationToken stop)
@@ -263,7 +323,7 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
             return false;
         }
 
-        logger.LogInformation("Replaying the downloaded AcoustID days and building the fingerprint index...");
+        logger.LogInformation("Replaying the downloaded AcoustID days and bringing the fingerprint index up to date...");
         var started = DateTimeOffset.UtcNow;
         var percent = -1.0;
         acoustIdBuild = ("Replaying AcoustID's days.", 0);
@@ -282,9 +342,11 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
             var store = new AcoustIdStore(folder, AcoustIdFolder.ArchiveFolder(settings.DataFolder));
             var old = state.AcoustId;
             SwapAcoustId(store);
-            lastRefresh = new RefreshOutcome(DateTimeOffset.UtcNow, true, $"Replayed AcoustID through {store.Manifest.Through:yyyy-MM-dd} in {(DateTimeOffset.UtcNow - started).TotalMinutes:0.0} minutes.");
-            logger.LogInformation("Replayed AcoustID through {Through:yyyy-MM-dd} in {Minutes:0.0} minutes: {Docs:N0} fingerprints of {Tracks:N0} AcoustIDs indexed, of {All:N0} kept",
-                store.Manifest.Through, (DateTimeOffset.UtcNow - started).TotalMinutes, store.Manifest.Docs, store.Manifest.Tracks, store.Manifest.Fingerprints);
+            var took = Took(DateTimeOffset.UtcNow - started);
+            var how = store.PatchManifest is null ? "built the index" : "patched the index";
+            lastRefresh = new RefreshOutcome(DateTimeOffset.UtcNow, true, $"Replayed AcoustID through {store.Manifest.Through:yyyy-MM-dd} and {how} in {took}.");
+            logger.LogInformation("Replayed AcoustID through {Through:yyyy-MM-dd} and {How} in {Took}: {Docs:N0} fingerprints of {Tracks:N0} AcoustIDs indexed, of {All:N0} kept",
+                store.Manifest.Through, how, took, store.Manifest.Docs, store.Manifest.Tracks, store.Manifest.Fingerprints);
             if (old is not null) _ = RemoveIndexWhenClosedAsync(old);
             return true;
         }
@@ -305,6 +367,9 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
             Report(building: null);
         }
     }
+
+    private static string Took(TimeSpan time) =>
+        time.TotalSeconds < 100 ? $"{Math.Max(1, Math.Round(time.TotalSeconds)):0} seconds" : $"{time.TotalMinutes:0.0} minutes";
 
     private void SwapAcoustId(AcoustIdStore store)
     {

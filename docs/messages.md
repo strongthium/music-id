@@ -33,6 +33,9 @@ These are in the log, and the last one in `last_refresh` in the [status](status.
 | **There's nothing yet to build the AcoustID data from: the AcoustID days in ….** | download AcoustID's days with music-id-fetch into that folder |
 | **Building the MusicBrainz data from export … failed, and the data in use is as it was: …** | usually a full disk, or too little memory: see [How big and how long](the-data.md#how-big-and-how-long). It's tried again on the next refresh |
 | **Replaying AcoustID failed, and the data in use is as it was: …** | the same. The replay continues from the last batch it saved |
+| **Merging the AcoustID patch failed, and the index and patch in use are as they were: …** | usually a full disk: merging needs room for a second index. It's tried again after the next refresh |
+| **The AcoustID index in … can't be used, so it's built again: …** | the index in use couldn't be read, so it's built again from the replay. Nothing to do |
+| **The AcoustID patch in … can't be used, so the index is opened without it and patched again: …** | lookups answer from the index alone, without the last days, until the next refresh makes the patch again. Nothing to do |
 | **Asking MusicBrainz for its latest export failed, …; it's tried again in 3 hours** | MusicBrainz couldn't be reached. Nothing to do: it tries again |
 | **Downloading MusicBrainz export … failed, …** | a file couldn't be downloaded or didn't match its checksum. What was downloaded is kept, and the next try continues from there |
 | **The MusicBrainz data in … can't be used, so it's built again: …** | the build in use couldn't be read, so it's built again from the downloads. Nothing to do |

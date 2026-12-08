@@ -17,7 +17,9 @@ public sealed record ReplayStep(DateOnly Day, double Fraction, string Message);
 /// <list type="bullet">
 /// <item><c>state/tracks.bin</c>, <c>fingerprints.bin</c> and <c>links.bin</c>: every track, fingerprint and link,
 /// with their merges, submission counts, creation times and disabled flags, indexed by AcoustID's ids;</item>
-/// <item><c>archive/</c>: every fingerprint's values, encoded and checked (<see cref="Archive"/>).</item>
+/// <item><c>archive/</c>: every fingerprint's values, encoded and checked (<see cref="Archive"/>);</item>
+/// <item><c>state/changes/</c>: the ids each batch of days touched (<see cref="AcoustIdChanges"/>), so the index can be brought
+/// up to date from them.</item>
 /// </list>
 /// Nothing is lost but older versions of a row, the JSON text and parts of a second. Progress is saved after each
 /// batch of days, and a stopped replay continues from the last batch saved: applying a day twice gives the same
@@ -99,12 +101,13 @@ public sealed class AcoustIdReplay : IDisposable
             while (end < days.Count && (end - start < Readers || bytes < BatchBytes))
                 bytes += new FileInfo(days[end++].File("fingerprint")).Length;
             var batch = days.GetRange(start, end - start);
-            RunBatch(batch, cancel, fileBytes =>
+            var touched = RunBatch(batch, cancel, fileBytes =>
             {
                 var sum = Interlocked.Add(ref done, fileBytes);
                 progress?.Report(new ReplayStep(batch[^1].Day, (double)sum / total,
                     string.Create(CultureInfo.InvariantCulture, $"Replaying AcoustID's days: {batch[0].Day:yyyy-MM-dd} to {batch[^1].Day:yyyy-MM-dd} ({100.0 * sum / total:0.0}% of {total / 1e9:0.#} GB)")));
             });
+            AcoustIdChanges.Write(folder, batch[0].Day, batch[^1].Day, touched.Tracks, touched.Fingerprints, touched.Links);
             Save(batch[^1].Day);
             start = end;
         }
@@ -113,7 +116,7 @@ public sealed class AcoustIdReplay : IDisposable
 
     // Readers and encoders run on threads of their own, handing blocks over a bounded queue: on the thread pool, readers
     // waiting for room would hold threads the encoders need.
-    void RunBatch(List<AcoustIdDay> batch, CancellationToken outer, Action<long> fileDone)
+    (List<int> Tracks, List<int> Fingerprints, List<int> Links) RunBatch(List<AcoustIdDay> batch, CancellationToken outer, Action<long> fileDone)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(outer);
         var cancel = stop.Token;
@@ -135,17 +138,21 @@ public sealed class AcoustIdReplay : IDisposable
             return thread;
         }
 
+        List<int> tracksTouched = [], fingerprintsTouched = [], linksTouched = [];
         var small = Start("AcoustID small tables", () =>
         {
-            foreach (var day in batch) ApplySmallTables(day, cancel);
+            foreach (var day in batch) ApplySmallTables(day, tracksTouched, fingerprintsTouched, linksTouched, cancel);
         });
+
+        var stored = new List<int>[writers.Length];
 
         var workers = writers.Select((writer, i) => Start($"AcoustID encoder {i + 1}", () =>
         {
             var check = new uint[4096];
+            var ids = stored[i] = [];
             foreach (var block in blocks.GetConsumingEnumerable(cancel))
             {
-                Store(block, writer, ref check);
+                Store(block, writer, ref check, ids);
                 spare.Add(block);
             }
         })).ToArray();
@@ -170,6 +177,8 @@ public sealed class AcoustIdReplay : IDisposable
         foreach (var thread in readers.Concat(workers).Append(small)) thread.Join();
         outer.ThrowIfCancellationRequested();
         if (failures.TryDequeue(out var failure)) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+        foreach (var ids in stored) fingerprintsTouched.AddRange(ids);
+        return (tracksTouched, fingerprintsTouched, linksTouched);
     }
 
     Block Take(int day)
@@ -213,7 +222,7 @@ public sealed class AcoustIdReplay : IDisposable
         if (block.Rows.Count > 0) output.Add(block, cancel);
     }
 
-    void Store(Block block, ArchiveWriter writer, ref uint[] check)
+    void Store(Block block, ArchiveWriter writer, ref uint[] check, List<int> stored)
     {
         int at = 0;
         foreach (var row in block.Rows)
@@ -233,11 +242,12 @@ public sealed class AcoustIdReplay : IDisposable
                 state.Count = row.Count;
                 state.Length = (ushort)Math.Clamp(row.Length, 0, ushort.MaxValue);
                 state.Created = row.Created;
+                stored.Add(row.Id);
             }
         }
     }
 
-    void ApplySmallTables(AcoustIdDay day, CancellationToken cancel)
+    void ApplySmallTables(AcoustIdDay day, List<int> tracksTouched, List<int> fingerprintsTouched, List<int> linksTouched, CancellationToken cancel)
     {
         DailyFiles.ReadLines(day.File("track"), line =>
         {
@@ -245,6 +255,7 @@ public sealed class AcoustIdReplay : IDisposable
             if (row.Id <= 0) throw new InvalidDataException($"A track row of {day.Day:yyyy-MM-dd} has no id.");
             tracks.EnsureCapacity(row.Id);
             tracks[row.Id] = new TrackState { Gid = row.Gid.ToGid(), NewId = row.NewId, Created = row.Created };
+            tracksTouched.Add(row.Id);
         }, cancel);
 
         DailyFiles.ReadLines(day.File("track_fingerprint"), line =>
@@ -259,6 +270,7 @@ public sealed class AcoustIdReplay : IDisposable
                 state.SubmissionCount = row.SubmissionCount;
                 state.Attached = row.Created;
             }
+            fingerprintsTouched.Add(row.FingerprintId);
         }, cancel);
 
         DailyFiles.ReadLines(day.File("track_mbid"), line =>
@@ -276,6 +288,7 @@ public sealed class AcoustIdReplay : IDisposable
                 Track = row.TrackId, Mbid = mbid, SubmissionCount = row.SubmissionCount,
                 Created = row.Created, Updated = row.Updated, Disabled = row.Disabled ? 1 : 0,
             };
+            linksTouched.Add(index);
         }, cancel);
     }
 

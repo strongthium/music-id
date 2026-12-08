@@ -286,10 +286,23 @@ but older versions of rows, the JSON text and parts of a second:
   measured once on 43,785 fingerprints of 2011, 2016 and 2026, and ships in the program;
 - `acoustid/index/`: every fingerprint, under its AcoustID after merges, with each one's query terms (as AcoustID
   takes them) in Elias-Fano lists, and the recordings each AcoustID links to (none for about 60% of fingerprints).
-  Index format 2; format 1 held only the fingerprints of linked AcoustIDs, and is built again.
+  Index format 2; format 1 held only the fingerprints of linked AcoustIDs, and is built again;
+- `acoustid/state/changes/`: for each batch of days, the ids its rows touched (tracks, fingerprints, links), kept until an
+  index holds them all;
+- `acoustid/index/<day>/update-*.bin`: beside each index, what a patch needs to find what a change touches without
+  reading every table: the index track every AcoustID resolves to, the doc of every fingerprint, every enabled link
+  before links were combined, and the fingerprints and links that resolve to nothing yet. The server doesn't read them;
+- `acoustid/index/<day>/patch-<day>/`: the days since the index was built: the new docs and their lists, the AcoustIDs
+  that are new or answer differently now (merged, or links added, changed or disabled), the index's docs no longer
+  searched or now under another AcoustID, and the index's AcoustIDs the patch answers for now.
 
-The replay saves its progress after each batch of about 4 GB of files and continues from there after a stop. The index
-is built again after each replay, beside the one in use.
+The replay saves its progress after each batch of about 4 GB of files and continues from there after a stop. After each
+replay the index is patched: the patch is made again, beside the one in use, from the ids the days since the index
+touched, and only new fingerprints are read from the archive. A patch answers exactly as an index built in full from
+the same days; the tests check that on made-up days with merges (chains of them too), fingerprints sent again, changed
+or moved, links disabled and enabled again, and rows naming tracks that come later. A patch can't follow a merge being
+undone; then the index is built in full. Once a patch reaches 1% of its index, it's merged into a new index from the
+lists of both, renumbered, giving the very files a full build would.
 
 Matching follows AcoustID's: the same 120 query terms, up to 20 candidates sharing more than a tenth of the best one's
 terms, songs within 7 seconds of the asked duration, the same score (best alignment within 80 values, bit errors over

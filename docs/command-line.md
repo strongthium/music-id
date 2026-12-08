@@ -45,7 +45,7 @@ Ready: answering lookups and searches.
 MusicBrainz: export 20261205-002220, 41,250,494 recordings, 5,986,825 releases
 AcoustID: through 2026-12-05, 95,222,388 fingerprints
 Built: 2026-12-07 03:12
-Last refresh: 2026-12-07 09:40, worked: Replayed AcoustID through 2026-12-05 in 3.1 minutes.
+Last refresh: 2026-12-07 09:40, worked: Replayed AcoustID through 2026-12-05 and patched the index in 9 seconds.
 
 The data's licenses, which go with it:
   MusicBrainz                    CC0-1.0

@@ -57,7 +57,9 @@ While it runs, every half hour, and when asked (`music-id refresh`, or `POST /v1
    dropped connection. When there's nothing newer yet, it asks again three hours later. With a `--downloads` folder, it
    downloads nothing: it builds whatever newer export music-id-fetch has put there.
 2. **The newest export** in the downloads folder is built, when it's newer than the one in use.
-3. **AcoustID's** new days are replayed, and the index is built again.
+3. **AcoustID's** new days are replayed, and the index is **patched**: only the fingerprints, AcoustIDs and links those
+   days touched are looked at, and only the new fingerprints are read, so a day takes seconds rather than the hour a
+   whole index takes. See [The AcoustID patch](#the-acoustid-patch).
 
 Each new build is made beside the data in use, which goes on answering, and is switched to once it's finished; the old
 one is deleted once the requests still reading it have finished. A download or build that fails, or is stopped, leaves
@@ -66,6 +68,19 @@ made is built again when a newer music-id starts.
 
 `music-id refresh` and `POST /v1/refresh` do all of this now, whatever the day: MusicBrainz is asked for its latest
 export at once, unless the downloads are a `--downloads` folder.
+
+### The AcoustID patch
+
+The patch holds every day since the index was built, and is searched with it: lookups answer exactly as they would
+from an index built in full, and take as long. Each refresh makes the patch again, beside the one in use, and switches
+to it.
+
+Once the patch has grown to 1% of the index (about two months of AcoustID's days), it's merged into a new index, in
+the background: from the lists of the index and the patch, without reading every fingerprint again. Lookups go on
+meanwhile, from the index and patch in use.
+
+An index built by music-id 1.0.0.0 gets the small tables a patch needs the first time new days come (about 1.5 GB,
+NNUPGRADE). A patch can't follow AcoustID undoing a merge; then the index is built in full, as before.
 
 ## How big and how long
 
@@ -76,9 +91,11 @@ Measured on an 8-core, 16-thread PC with 64 GB of memory, the data on a hard dis
 |---|---|---|
 | **Downloaded** | 8.5 GB | 423 GB |
 | **Built** | 9.0 GB | 197.5 GB: the fingerprints 154.1 GB, the tables 7.3 GB, the index 36.1 GB |
-| **While rebuilding** | twice that, for a moment: the new export beside the one in use | another index beside the one in use |
+| **While rebuilding** | twice that, for a moment: the new export beside the one in use | another index beside the one in use, while a patch is merged |
 | **First build** | 3.2 minutes | 2 hours 40 minutes replaying, then 54 minutes indexing |
 | **Memory at the peak** | 14.2 GB | 38.5 GB, while indexing |
+| **Each update** | the whole export again, twice a week: 3.2 minutes | each day: NNDAY. The patch: NNPATCHSIZE |
+| **Merging the patch** | | NNMERGE, every two months or so |
 | **Holds** | 41.3 million recordings, 6.0 million releases, 59.4 million tracks | 95.2 million fingerprints on 76.2 million AcoustIDs, 27.0 million links to recordings |
 
 Answers are read from the built files as they're needed, so the server itself uses little memory, and the operating
@@ -96,9 +113,13 @@ musicbrainz/current                which build is in use
 musicbrainz/20261205-002220/       a build, named after its export
 musicbrainz/next/                  a build being made
 acoustid/state/                    every AcoustID, fingerprint and link, as replayed so far
+acoustid/state/changes/            what each batch of days touched, until an index holds it
 acoustid/archive/                  every fingerprint, condensed to about 14 bits a value
 acoustid/index/current             which index is in use
 acoustid/index/2026-12-05/         an index, named after its last day
+acoustid/index/2026-12-05/patch    which patch of it is in use
+acoustid/index/2026-12-05/patch-2026-12-07/
+                                   a patch: the days since, searched with the index
 acoustid/index/next/               an index being made
 ```
 
