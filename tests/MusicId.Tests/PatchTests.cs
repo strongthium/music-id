@@ -307,6 +307,68 @@ public sealed class PatchTests
         Assert.True(condensedBytes < jsonBytes, $"{condensedBytes:N0} bytes in music-id's form against {jsonBytes:N0} in AcoustID's");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_copy_started_from_the_published_set_answers_as_one_that_replayed_AcoustIDs_own_days(bool overHttp)
+    {
+        using var work = new WorkFolder();
+        var downloads = Path.Combine(work.Path, "downloads");
+        var simulation = new Simulation(41);
+        simulation.Write(downloads, 9);
+        var cancel = TestContext.Current.CancellationToken;
+
+        // The publisher: replays AcoustID's days, publishes a base through day 5, then the days after it.
+        var publisher = Path.Combine(work.Path, "publisher");
+        var published = Path.Combine(work.Path, "published");
+        AcoustIdFolder.Build(publisher, downloads, null, cancel, Day1.AddDays(4));
+        AcoustIdFolder.Build(publisher, downloads, null, cancel, Day1.AddDays(6));   // a patch: the base rolls it in
+        var manifest = AcoustIdPublisher.Publish(publisher, downloads, published, makeBase: true, null, cancel);
+        Assert.Equal(Day1.AddDays(6), manifest.Base!.Through);
+        Assert.Empty(manifest.Days);
+        Assert.Contains(manifest.Base.Files, f => f.Packed == "br");
+        AcoustIdFolder.Build(publisher, downloads, null, cancel);
+        manifest = AcoustIdPublisher.Publish(publisher, downloads, published, makeBase: false, null, cancel);
+        Assert.Equal([Day1.AddDays(7), Day1.AddDays(8)], manifest.Days.Select(d => d.Day));
+        Assert.True(File.Exists(Path.Combine(published, "acoustid", "NOTICE.txt")));
+
+        // The copy: from the folder, or over HTTP.
+        var server = new FakeServer();
+        var source = published;
+        if (overHttp)
+        {
+            source = "https://data.example/music-id/";
+            foreach (var file in Directory.EnumerateFiles(published, "*", SearchOption.AllDirectories))
+                server.Files[new Uri(new Uri(source), Path.GetRelativePath(published, file).Replace(Path.DirectorySeparatorChar, '/')).AbsoluteUri] = File.ReadAllBytes(file);
+        }
+        var copy = Path.Combine(work.Path, "copy");
+        using var http = server.Client();
+        var subscription = new AcoustIdSubscription(copy, source, http);
+        Assert.True(await subscription.HasWorkAsync(cancel));
+        var folder = (await subscription.UpdateAsync(null, cancel))!;
+        Assert.True(IsPatch(folder));   // the base's index, patched with the two days
+        Assert.False(await subscription.HasWorkAsync(cancel));
+        Assert.Equal(folder, await subscription.UpdateAsync(null, cancel));   // nothing new: the same folder
+        Assert.False(Directory.EnumerateFiles(Path.Combine(copy, "acoustid-incoming"), "*", SearchOption.AllDirectories).Any());
+
+        // The same tables as the publisher's, but where the copy's own archive keeps the days after the base.
+        var mine = AcoustIdFolder.Root(publisher);
+        var theirs = AcoustIdFolder.Root(copy);
+        foreach (var table in new[] { "tracks.bin", "links.bin", "track-tags.bin", "track-meta.bin", "track-updated.bin", "fingerprint-updated.bin", "meta-locations.bin" })
+            Assert.True(File.ReadAllBytes(Path.Combine(mine, "state", table)).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(theirs, "state", table))), $"{table} differs");
+        var a = IndexRoll.ReadRecords<FingerprintState>(Path.Combine(mine, "state", "fingerprints.bin"));
+        var b = IndexRoll.ReadRecords<FingerprintState>(Path.Combine(theirs, "state", "fingerprints.bin"));
+        for (int i = 0; i < a.Length; i++) Assert.Equal(a[i] with { Location = 0 }, b[i] with { Location = 0 });
+
+        var full = Path.Combine(work.Path, "full");
+        var built = AcoustIdFolder.Build(full, downloads, null, cancel)!;
+        using var expected = new AcoustIdStore(built, AcoustIdFolder.ArchiveFolder(full));
+        using var actual = new AcoustIdStore(folder, AcoustIdFolder.ArchiveFolder(copy));
+        Assert.Equal(expected.Manifest.Through, actual.Manifest.Through);
+        Assert.True(actual.Manifest.TagsComplete);
+        SameAnswers(simulation, expected, actual);
+    }
+
     static bool IsPatch(string folder) => File.Exists(Path.Combine(folder, AcoustIdPatchManifest.FileName));
 
     static AcoustIdManifest Manifest(string data, string folder)

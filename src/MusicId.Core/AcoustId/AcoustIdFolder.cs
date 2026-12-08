@@ -112,7 +112,19 @@ public static class AcoustIdFolder
     /// in use when it can be patched, or else with a new index, built in full. Returns the folder to open, or null
     /// when nothing has been replayed.
     /// </summary>
-    public static string? Build(string dataFolder, string downloads, Action<double, string>? progress, CancellationToken cancel, DateOnly? until = null)
+    public static string? Build(string dataFolder, string downloads, Action<double, string>? progress, CancellationToken cancel, DateOnly? until = null) =>
+        Build(dataFolder, replay => DailyFiles.Find(downloads, replay.Through, until).Count > 0,
+            (replay, steps) => replay.Run(downloads, steps, cancel, until), downloads, progress, cancel);
+
+    /// <summary>The same, replaying these days (music-id's own form, published: <see cref="CondensedDay"/>), which have
+    /// to follow the last day replayed.</summary>
+    public static string? Build(string dataFolder, IReadOnlyList<IAcoustIdDay> days, Action<double, string>? progress, CancellationToken cancel) =>
+        Build(dataFolder, _ => days.Count > 0, (replay, steps) => replay.Run(days, steps, cancel), null, progress, cancel);
+
+    /// <summary><paramref name="tagFiles"/>: AcoustID's own files, to read the tags of days replayed before tags were
+    /// kept; null when there are none.</summary>
+    static string? Build(string dataFolder, Func<AcoustIdReplay, bool> hasDays, Func<AcoustIdReplay, IProgress<ReplayStep>, int> replayDays,
+        string? tagFiles, Action<double, string>? progress, CancellationToken cancel)
     {
         var root = Root(dataFolder);
         using var replay = new AcoustIdReplay(root);
@@ -121,21 +133,20 @@ public static class AcoustIdFolder
         bool usable = Usable(indexManifest, replay.Codec);
 
         // An index built before patches were possible gets the tables they need, while the replay is still where it was.
-        if (usable && !IndexTables.Has(index!) && Pointed(index!, PatchFile) is null && indexManifest!.Through == replay.Through
-            && DailyFiles.Find(downloads, replay.Through, until).Count > 0)
+        if (usable && !IndexTables.Has(index!) && Pointed(index!, PatchFile) is null && indexManifest!.Through == replay.Through && hasDays(replay))
         {
             progress?.Invoke(0, "Preparing the fingerprint index for daily patches…");
             IndexBuilder.AddUpdateTables(replay, index!, null);
         }
 
-        replay.Run(downloads, new Progress(step => progress?.Invoke(step.Fraction * 0.8, step.Message)), cancel, until);
+        replayDays(replay, new Progress(step => progress?.Invoke(step.Fraction * 0.8, step.Message)));
         if (replay.Through is not DateOnly through) return null;
 
         // The tags of days replayed before tags were kept, then all of them into the index in use, whose patch is made
         // again below.
         bool retagged = false;
-        if (!replay.TagsComplete)
-            replay.CatchUpTags(downloads, new Progress(step => progress?.Invoke(0.8, step.Message)), cancel);
+        if (!replay.TagsComplete && tagFiles is not null)
+            replay.CatchUpTags(tagFiles, new Progress(step => progress?.Invoke(0.8, step.Message)), cancel);
         if (usable && replay.TagsComplete && !indexManifest!.TagsComplete && IndexTables.Has(index!))
         {
             progress?.Invoke(0.8, "Giving the fingerprint index its submitted tags…");
