@@ -5,10 +5,62 @@ using System.Text.Json;
 
 namespace Strongthium.MusicId.AcoustId;
 
-/// <summary>A day of AcoustID's update files, as music-id-fetch keeps them: <c>acoustid/yyyy/yyyy-MM/yyyy-MM-dd-table-update.jsonl.gz</c>.</summary>
-public sealed record AcoustIdDay(DateOnly Day, string Folder)
+/// <summary>Gets a fingerprint row with its values, good until the next.</summary>
+public delegate void FingerprintVisitor(in FingerprintRow row, ReadOnlySpan<uint> values);
+
+/// <summary>A day of AcoustID's rows, to replay: AcoustID's own files (<see cref="AcoustIdDay"/>) or music-id's condensed
+/// one (<see cref="CondensedDay"/>). Each table's rows come in the order the day has them.</summary>
+public interface IAcoustIdDay
+{
+    DateOnly Day { get; }
+
+    /// <summary>How big the day's fingerprints are, to share out the work and say how far it's got.</summary>
+    long FingerprintBytes { get; }
+
+    void Tracks(Action<TrackRow> row, CancellationToken cancel);
+    void Fingerprints(FingerprintVisitor row, CancellationToken cancel);
+    void TrackFingerprints(Action<TrackFingerprintRow> row, CancellationToken cancel);
+    void TrackMbids(Action<TrackMbidRow> row, CancellationToken cancel);
+    void Metas(Action<MetaRow> row, CancellationToken cancel);
+    void TrackMetas(Action<TrackMetaRow> row, CancellationToken cancel);
+}
+
+/// <summary>A day of AcoustID's update files, as music-id-fetch keeps them: <c>acoustid/yyyy/yyyy-MM/yyyy-MM-dd-table-update.jsonl.gz</c>.
+/// <c>meta</c> and <c>track_meta</c> may be missing.</summary>
+public sealed record AcoustIdDay(DateOnly Day, string Folder) : IAcoustIdDay
 {
     public string File(string table) => Path.Combine(Folder, $"{Day:yyyy-MM-dd}-{table}-update.jsonl.gz");
+
+    public long FingerprintBytes => new FileInfo(File("fingerprint")).Length;
+
+    public void Tracks(Action<TrackRow> row, CancellationToken cancel) =>
+        DailyFiles.ReadLines(File("track"), line => row(TrackRow.Parse(line.Span)), cancel);
+
+    public void Fingerprints(FingerprintVisitor row, CancellationToken cancel)
+    {
+        var values = new uint[2048];
+        DailyFiles.ReadLines(File("fingerprint"), line =>
+        {
+            var parsed = FingerprintRow.Parse(line.Span, ref values);
+            row(parsed, values.AsSpan(0, parsed.Count));
+        }, cancel);
+    }
+
+    public void TrackFingerprints(Action<TrackFingerprintRow> row, CancellationToken cancel) =>
+        DailyFiles.ReadLines(File("track_fingerprint"), line => row(TrackFingerprintRow.Parse(line.Span)), cancel);
+
+    public void TrackMbids(Action<TrackMbidRow> row, CancellationToken cancel) =>
+        DailyFiles.ReadLines(File("track_mbid"), line => row(TrackMbidRow.Parse(line.Span)), cancel);
+
+    public void Metas(Action<MetaRow> row, CancellationToken cancel)
+    {
+        if (System.IO.File.Exists(File("meta"))) DailyFiles.ReadLines(File("meta"), line => row(MetaRow.Parse(line.Span)), cancel);
+    }
+
+    public void TrackMetas(Action<TrackMetaRow> row, CancellationToken cancel)
+    {
+        if (System.IO.File.Exists(File("track_meta"))) DailyFiles.ReadLines(File("track_meta"), line => row(TrackMetaRow.Parse(line.Span)), cancel);
+    }
 }
 
 /// <summary>Finds the days that have been downloaded, and reads their rows.</summary>

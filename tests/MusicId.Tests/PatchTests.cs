@@ -266,6 +266,47 @@ public sealed class PatchTests
             [.. loose.AsSpan(2, fingerprints).ToArray().Order(), -1, .. loose.AsSpan(2 + fingerprints).ToArray().Order()]);
     }
 
+    [Fact]
+    public void Days_in_music_ids_form_replay_to_the_tables_of_AcoustIDs_own_files()
+    {
+        using var work = new WorkFolder();
+        var downloads = Path.Combine(work.Path, "downloads");
+        var simulation = new Simulation(31);
+        simulation.Write(downloads, 9);
+        var cancel = TestContext.Current.CancellationToken;
+        var codec = FingerprintCodec.Default;
+
+        var own = Path.Combine(work.Path, "own");
+        var ownIndex = AcoustIdFolder.Build(own, downloads, null, cancel)!;
+
+        // The same days, each written in music-id's form and replayed from that.
+        var days = Path.Combine(work.Path, "days");
+        Directory.CreateDirectory(days);
+        long jsonBytes = 0, condensedBytes = 0;
+        foreach (var day in DailyFiles.Find(downloads, null))
+        {
+            condensedBytes += CondensedDay.Write(day, Path.Combine(days, CondensedDay.FileName(day.Day)), codec, cancel);
+            jsonBytes += Directory.EnumerateFiles(day.Folder, $"{day.Day:yyyy-MM-dd}-*").Sum(f => new FileInfo(f).Length);
+        }
+        var condensed = Path.Combine(work.Path, "condensed");
+        using (var replay = new AcoustIdReplay(AcoustIdFolder.Root(condensed)))
+            Assert.Equal(9, replay.Run([.. Directory.EnumerateFiles(days).Order().Select(f => new CondensedDay(f, codec))], null, cancel));
+        var condensedIndex = AcoustIdFolder.Build(condensed, Path.Combine(work.Path, "nothing"), null, cancel)!;
+
+        // The same tables: only where each archive keeps a fingerprint differs.
+        foreach (var table in new[] { "tracks.bin", "links.bin", "track-tags.bin", "track-meta.bin", "track-updated.bin", "fingerprint-updated.bin", "meta-locations.bin" })
+            Assert.True(File.ReadAllBytes(Path.Combine(AcoustIdFolder.Root(own), "state", table)).AsSpan()
+                .SequenceEqual(File.ReadAllBytes(Path.Combine(AcoustIdFolder.Root(condensed), "state", table))), $"{table} differs");
+        var a = IndexRoll.ReadRecords<FingerprintState>(Path.Combine(AcoustIdFolder.Root(own), "state", "fingerprints.bin"));
+        var b = IndexRoll.ReadRecords<FingerprintState>(Path.Combine(AcoustIdFolder.Root(condensed), "state", "fingerprints.bin"));
+        Assert.Equal(a.Length, b.Length);
+        for (int i = 0; i < a.Length; i++) Assert.Equal(a[i] with { Location = 0 }, b[i] with { Location = 0 });
+        Assert.Contains(IndexRoll.ReadInts(Path.Combine(AcoustIdFolder.Root(own), "state", "track-updated.bin")), t => t != 0);
+        Assert.True(IndexRoll.ReadRecords<TrackMetaRecord>(Path.Combine(AcoustIdFolder.Root(own), "state", "track-meta.bin")).Any(r => r.Updated != 0));
+        SameIndex(simulation, own, ownIndex, condensed, condensedIndex);
+        Assert.True(condensedBytes < jsonBytes, $"{condensedBytes:N0} bytes in music-id's form against {jsonBytes:N0} in AcoustID's");
+    }
+
     static bool IsPatch(string folder) => File.Exists(Path.Combine(folder, AcoustIdPatchManifest.FileName));
 
     static AcoustIdManifest Manifest(string data, string folder)
@@ -351,8 +392,9 @@ public sealed class PatchTests
             list.Add(json);
         }
 
+        // A merge updates the row, as AcoustID's do now and then.
         string TrackRow(int id, int newId) =>
-            $"{{\"id\":{id},\"gid\":\"{Gid(id)}\"{(newId != 0 ? $",\"new_id\":{newId}" : "")},\"created\":\"2011-08-19T10:00:00+00:00\"}}";
+            $"{{\"id\":{id},\"gid\":\"{Gid(id)}\"{(newId != 0 ? $",\"new_id\":{newId},\"updated\":\"2011-09-0{1 + id % 9}T10:00:00.25+00:00\"" : "")},\"created\":\"2011-08-19T10:00:00+00:00\"}}";
 
         int Root(int t)
         {
@@ -391,7 +433,11 @@ public sealed class PatchTests
                 if (random.Next(3) != 0) Tag(day, track);
             }
             // Tags sent again for an AcoustID, so a set can overtake its best.
-            if (tagged.Count > 0 && random.Next(2) == 0) Tag(day, tagged.Keys.ElementAt(random.Next(tagged.Count)).Track);
+            if (tagged.Count > 0 && random.Next(2) == 0)
+            {
+                var (again, sent) = tagged.Keys.ElementAt(random.Next(tagged.Count));
+                Tag(day, again, random.Next(2) == 0 ? sent : null);
+            }
             if (day > 1 && random.Next(2) == 0)
             {
                 int id = random.Next(1, nextFingerprint);
@@ -402,7 +448,7 @@ public sealed class PatchTests
             {
                 int id = random.Next(1, nextFingerprint), track = AnyTrack();
                 attached[id] = track;
-                Row(day, "track_fingerprint", $"{{\"track_id\":{track},\"fingerprint_id\":{id},\"submission_count\":2,\"created\":\"2011-08-19T10:00:00+00:00\"}}");
+                Row(day, "track_fingerprint", $"{{\"track_id\":{track},\"fingerprint_id\":{id},\"submission_count\":2,\"created\":\"2011-08-19T10:00:00+00:00\",\"updated\":\"2011-08-2{day % 10}T10:00:00+00:00\"}}");
             }
 
             // Merges of one root into another: now and then into a track merged into before, so chains form.
@@ -442,10 +488,11 @@ public sealed class PatchTests
 
         /// <summary>Tags sent with a fingerprint of <paramref name="track"/>: a new set, or one sent before (AcoustID keeps
         /// each set once), counted once more for the track.</summary>
-        void Tag(int day, int track)
+        void Tag(int day, int track, int? same = null)
         {
             int meta;
-            if (nextMeta > 1 && random.Next(3) == 0) meta = random.Next(1, nextMeta);
+            if (same is { } m) meta = m;
+            else if (nextMeta > 1 && random.Next(3) == 0) meta = random.Next(1, nextMeta);
             else
             {
                 meta = nextMeta++;
@@ -454,7 +501,7 @@ public sealed class PatchTests
                 Row(day, "meta", $"{{\"id\":{meta},\"track\":\"Title {meta} \u00e9\",\"artist\":\"Artist {meta % 7}\",\"album\":\"Album {meta % 5}\",\"track_no\":{meta % 12 + 1}{disc}{year},\"created\":\"2011-08-19T10:00:00+00:00\"}}");
             }
             int count = tagged[(track, meta)] = tagged.GetValueOrDefault((track, meta)) + 1;
-            Row(day, "track_meta", $"{{\"track_id\":{track},\"meta_id\":{meta},\"submission_count\":{count},\"created\":\"2011-08-19T10:00:00+00:00\"}}");
+            Row(day, "track_meta", $"{{\"track_id\":{track},\"meta_id\":{meta},\"submission_count\":{count},\"created\":\"2011-08-19T10:00:00+00:00\"{(count > 1 ? $",\"updated\":\"2011-08-2{day % 10}T11:00:00+00:00\"" : "")}}}");
         }
 
         static string FingerprintRow(int id, (uint[] Values, int Length) song) =>

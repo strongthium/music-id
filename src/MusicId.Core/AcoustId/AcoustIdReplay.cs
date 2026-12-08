@@ -120,11 +120,18 @@ public sealed class AcoustIdReplay : IDisposable
     }
 
     /// <summary>Replays the downloaded days after the last one saved. Returns how many it replayed. <paramref name="until"/>, when given, is the last day to replay.</summary>
-    public int Run(string downloads, IProgress<ReplayStep>? progress = null, CancellationToken cancel = default, DateOnly? until = null)
+    public int Run(string downloads, IProgress<ReplayStep>? progress = null, CancellationToken cancel = default, DateOnly? until = null) =>
+        Run([.. DailyFiles.Find(downloads, through, until)], progress, cancel);
+
+    /// <summary>Replays these days, which have to follow the last one saved, in order. Returns how many it replayed.</summary>
+    public int Run(IReadOnlyList<IAcoustIdDay> given, IProgress<ReplayStep>? progress = null, CancellationToken cancel = default)
     {
-        var days = DailyFiles.Find(downloads, through, until);
+        var days = given.ToList();
         if (days.Count == 0) return 0;
-        long total = days.Sum(day => new FileInfo(day.File("fingerprint")).Length), done = 0;
+        for (int i = 0; i < days.Count; i++)
+            if (days[i].Day != (i == 0 && through is null ? DailyFiles.FirstDay : (i == 0 ? through!.Value : days[i - 1].Day).AddDays(1)))
+                throw new InvalidDataException($"AcoustID's day {days[i].Day:yyyy-MM-dd} doesn't follow the last one replayed.");
+        long total = days.Sum(day => day.FingerprintBytes), done = 0;
         tagsFrom ??= days[0].Day;
 
         int start = 0;
@@ -134,7 +141,7 @@ public sealed class AcoustIdReplay : IDisposable
             long bytes = 0;
             // At least as many days as there are readers, so one big day doesn't leave the others idle.
             while (end < days.Count && (end - start < Readers || bytes < BatchBytes))
-                bytes += new FileInfo(days[end++].File("fingerprint")).Length;
+                bytes += days[end++].FingerprintBytes;
             var batch = days.GetRange(start, end - start);
             var touched = RunBatch(batch, cancel, fileBytes =>
             {
@@ -151,7 +158,7 @@ public sealed class AcoustIdReplay : IDisposable
 
     // Readers and encoders run on threads of their own, handing blocks over a bounded queue: on the thread pool, readers
     // waiting for room would hold threads the encoders need.
-    (List<int> Tracks, List<int> Fingerprints, List<int> Links) RunBatch(List<AcoustIdDay> batch, CancellationToken outer, Action<long> fileDone)
+    (List<int> Tracks, List<int> Fingerprints, List<int> Links) RunBatch(List<IAcoustIdDay> batch, CancellationToken outer, Action<long> fileDone)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(outer);
         var cancel = stop.Token;
@@ -200,7 +207,7 @@ public sealed class AcoustIdReplay : IDisposable
                 for (int d; (d = Interlocked.Increment(ref next)) < batch.Count;)
                 {
                     ReadFingerprints(batch[d], blocks, cancel);
-                    fileDone(new FileInfo(batch[d].File("fingerprint")).Length);
+                    fileDone(batch[d].FingerprintBytes);
                 }
             }
             finally
@@ -235,17 +242,15 @@ public sealed class AcoustIdReplay : IDisposable
 
     static int DayNumber(DateOnly day) => day.DayNumber - DailyFiles.FirstDay.DayNumber + 1;
 
-    void ReadFingerprints(AcoustIdDay day, System.Collections.Concurrent.BlockingCollection<Block> output, CancellationToken cancel)
+    void ReadFingerprints(IAcoustIdDay day, System.Collections.Concurrent.BlockingCollection<Block> output, CancellationToken cancel)
     {
         int number = DayNumber(day.Day);
         var block = Take(number);
-        var values = new uint[2048];
-        DailyFiles.ReadLines(day.File("fingerprint"), line =>
+        day.Fingerprints((in FingerprintRow row, ReadOnlySpan<uint> values) =>
         {
-            var row = FingerprintRow.Parse(line.Span, ref values);
             if (row.Id <= 0) throw new InvalidDataException($"A fingerprint row of {day.Day:yyyy-MM-dd} has no id.");
             if (block.Used + row.Count > block.Values.Length) Array.Resize(ref block.Values, Math.Max(block.Values.Length * 2, block.Used + row.Count));
-            values.AsSpan(0, row.Count).CopyTo(block.Values.AsSpan(block.Used));
+            values.CopyTo(block.Values.AsSpan(block.Used));
             block.Rows.Add(row);
             block.Used += row.Count;
             if (block.Rows.Count == RowsPerBlock)
@@ -354,14 +359,12 @@ public sealed class AcoustIdReplay : IDisposable
     public bool TagsComplete => new ReplayProgress(1, "", through, 0, tagsFrom, tagsCaughtUp).TagsComplete;
 
     /// <summary>A day's <c>meta</c> and <c>track_meta</c> rows; none for a day without them.</summary>
-    static (List<MetaRow> Metas, List<TrackMetaRow> Rows) ParseTags(AcoustIdDay day, CancellationToken cancel)
+    static (List<MetaRow> Metas, List<TrackMetaRow> Rows) ParseTags(IAcoustIdDay day, CancellationToken cancel)
     {
         List<MetaRow> metas = [];
         List<TrackMetaRow> rows = [];
-        if (File.Exists(day.File("meta")))
-            DailyFiles.ReadLines(day.File("meta"), line => metas.Add(MetaRow.Parse(line.Span)), cancel);
-        if (File.Exists(day.File("track_meta")))
-            DailyFiles.ReadLines(day.File("track_meta"), line => rows.Add(TrackMetaRow.Parse(line.Span)), cancel);
+        day.Metas(metas.Add, cancel);
+        day.TrackMetas(rows.Add, cancel);
         return (metas, rows);
     }
 
@@ -392,13 +395,12 @@ public sealed class AcoustIdReplay : IDisposable
         table[id] = updated;
     }
 
-    void ApplySmallTables(AcoustIdDay day, List<int> tracksTouched, List<int> fingerprintsTouched, List<int> linksTouched, CancellationToken cancel)
+    void ApplySmallTables(IAcoustIdDay day, List<int> tracksTouched, List<int> fingerprintsTouched, List<int> linksTouched, CancellationToken cancel)
     {
         var (metas, rows) = ParseTags(day, cancel);
         ApplyTags(metas, rows, tracksTouched);
-        DailyFiles.ReadLines(day.File("track"), line =>
+        day.Tracks(row =>
         {
-            var row = TrackRow.Parse(line.Span);
             if (row.Id <= 0) throw new InvalidDataException($"A track row of {day.Day:yyyy-MM-dd} has no id.");
             tracks.EnsureCapacity(row.Id);
             tracks[row.Id] = new TrackState { Gid = row.Gid.ToGid(), NewId = row.NewId, Created = row.Created };
@@ -406,9 +408,8 @@ public sealed class AcoustIdReplay : IDisposable
             tracksTouched.Add(row.Id);
         }, cancel);
 
-        DailyFiles.ReadLines(day.File("track_fingerprint"), line =>
+        day.TrackFingerprints(row =>
         {
-            var row = TrackFingerprintRow.Parse(line.Span);
             if (row.FingerprintId <= 0) throw new InvalidDataException($"A track_fingerprint row of {day.Day:yyyy-MM-dd} has no fingerprint.");
             fingerprints.EnsureCapacity(row.FingerprintId);
             using (fingerprints.Use())
@@ -433,9 +434,8 @@ public sealed class AcoustIdReplay : IDisposable
             linkIndex = built;
         }
         var keys = linkIndex;
-        DailyFiles.ReadLines(day.File("track_mbid"), line =>
+        day.TrackMbids(row =>
         {
-            var row = TrackMbidRow.Parse(line.Span);
             var mbid = row.Mbid.ToGid();
             if (!keys.TryGetValue((row.TrackId, mbid.Hi, mbid.Lo), out var index))
             {
