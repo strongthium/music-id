@@ -114,7 +114,8 @@ public static class AcoustIdPublisher
         void Add(string source, string relative)
         {
             cancel.ThrowIfCancellationRequested();
-            bool pack = relative.EndsWith(".bin", StringComparison.Ordinal) && !relative.EndsWith("/terms.bin", StringComparison.Ordinal);
+            // Term lists and small files gain nothing from Brotli.
+            bool pack = relative.EndsWith(".bin", StringComparison.Ordinal) && !relative.EndsWith("/terms.bin", StringComparison.Ordinal) && new FileInfo(source).Length >= 1 << 16;
             var stored = Path.Combine(target, relative.Replace('/', Path.DirectorySeparatorChar)) + (pack ? ".br" : "");
             Directory.CreateDirectory(Path.GetDirectoryName(stored)!);
             if (pack) Pack(source, stored);

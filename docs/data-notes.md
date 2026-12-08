@@ -255,6 +255,12 @@ tables: 26.3 MB for 2026-12-05 against AcoustID's 68.8 MB (38%), 23.7 MB for 202
 2016-11-02 (39%), 1.74 GB for 2011-09-19 (38%). Replaying it gives the very tables replaying AcoustID's own files
 gives; the tests check that byte for byte.
 
+**A published base** (`music-id publish`), measured on the same data: the fingerprint archive, copied as it is, 154.1
+GB; the replay's tables, 17.6 GB, stored with Brotli as 5.0 GB (`meta-locations.bin` to 8%, `fingerprints.bin` 25%,
+`track-meta.bin` 28%, `tracks.bin` 63%); the submitted tags 3.9 GB, already compressed; the index 38.8 GB as 34.9 GB,
+since its 30.8 GB of term lists don't compress. About 198 GB in all, against 431 GB of downloads and a replay of hours;
+about 163 GB without the index, once copies can build it on an ordinary machine. Packing the tables took 25 minutes.
+
 `track_puid`: old MusicDNS PUIDs. Not used.
 
 ### Sizes
