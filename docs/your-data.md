@@ -15,6 +15,7 @@ nowhere, and it keeps no record of them.
 |---|---|
 | **The data folder** | `music-id.json`, the data built from MusicBrainz and AcoustID, and the downloads, unless `--downloads` says otherwise. See [The data](the-data.md#in-the-data-folder). As a service on Windows it's readable only by Local System, administrators and the service; on Linux, by the `music-id` account alone |
 | **The API key** | in `music-id.json`, as it was given, since the server has to compare it. That's why the file is kept from other users |
+| **Upload keys** | only when you publish to a bucket: in `upload.json`, a file of their own, or the one `--upload-settings` names. music-id signs its requests to that bucket with them: the access key goes with each request, as S3 asks, and the secret key never leaves the computer. See [upload](command-line.md#upload) |
 | **The log** | the console, systemd's journal (`journalctl -u music-id`), or the Windows event log (Application, source **music-id**). It says what the server is doing with its data, and the errors it meets; it doesn't log the requests it answers, except one that fails, by its path |
 | **The program** | `/opt/music-id` or `C:\Program Files\Strongthium\music-id` when it's installed as a service |
 | **music-id-fetch** | its downloads in its data folder, and on Windows its settings in `%LocalAppData%\Strongthium\music-id-fetch\settings.json` |

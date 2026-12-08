@@ -8,7 +8,8 @@ const string Usage = """
     music-id [serve] [settings]
     music-id status [settings]
     music-id settings [settings] | refresh [settings]
-    music-id publish <folder> [--base] [settings]
+    music-id publish <folder> [--base] [--upload] [--upload-settings <file>] [settings]
+    music-id upload <folder> [--upload-settings <file>] [settings] | upload --write-upload-settings [<file>]
     music-id service install [settings] | service uninstall [--data <folder>] [--yes]
     music-id about | update [--yes] | help
 
@@ -21,7 +22,12 @@ const string Usage = """
                          newer, then stops
       publish            writes the AcoustID data in music-id's own form into <folder>, for other copies to
                          start from (--acoustid-from): a base the first time, or with --base, then each day
-                         replayed since. Needs the AcoustID days in the downloads and music-id stopped
+                         replayed since. Needs the AcoustID days in the downloads and music-id stopped.
+                         With --upload, uploads what's new afterwards
+      upload             sends the files of <folder> that the bucket doesn't have yet, each readable by
+                         anyone, the manifest last. The bucket's address and keys are in upload.json in the
+                         data folder, or the file --upload-settings names; --write-upload-settings writes an
+                         empty one to fill in
       service install    sets music-id up as a service that starts with the machine, with the settings given
                          saved in its music-id.json: systemd on Linux (as root), a Windows service (as an
                          administrator)
@@ -64,6 +70,9 @@ string? action = null;
 var yes = false;
 var asService = false;
 var publishBase = false;
+var publishUpload = false;
+var writeUploadSettings = false;
+string? uploadSettings = null;
 for (var i = 0; i < args.Length; i++)
 {
     try
@@ -80,6 +89,20 @@ for (var i = 0; i < args.Length; i++)
                 action = i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? args[++i] : throw new ArgumentException("publish is followed by the folder to publish into.");
                 break;
             case "--base" when command == "publish": publishBase = true; break;
+            case "--upload" when command == "publish": publishUpload = true; break;
+            case "upload" when i == 0:
+                command = "upload";
+                if (i + 1 < args.Length && args[i + 1] == "--write-upload-settings")
+                {
+                    i++;
+                    writeUploadSettings = true;
+                    if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) uploadSettings = args[++i];
+                }
+                else action = i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? args[++i] : throw new ArgumentException("upload is followed by the folder music-id publish wrote, or --write-upload-settings.");
+                break;
+            case "--upload-settings" when command is "publish" or "upload":
+                uploadSettings = i + 1 < args.Length ? args[++i] : throw new ArgumentException("--upload-settings is followed by the file.");
+                break;
             case "service" when i == 0:
                 command = "service";
                 action = i + 1 < args.Length ? args[++i] : null;
@@ -113,7 +136,12 @@ switch (command)
     case "status": return await StatusCommand.RunAsync(StatusSettings());
     case "settings": return SettingsCommand();
     case "refresh": return await RefreshAsync();
-    case "publish": return Publish(action!, publishBase);
+    case "publish":
+        var published = Publish(action!, publishBase);
+        return published != 0 || !publishUpload ? published : await UploadAsync(action!);
+    case "upload" when writeUploadSettings:
+        return WriteUploadSettings();
+    case "upload": return await UploadAsync(action!);
 }
 
 // serve
@@ -325,6 +353,66 @@ int Publish(string output, bool makeBase)
         Console.Error.WriteLine($"Publishing failed: {exception.Message}");
         return 1;
     }
+}
+
+// upload: the files of a published set that the bucket doesn't have yet. The address and keys are in a file of their
+// own, never in music-id.json, so a schedule can run it without anyone typing them.
+async Task<int> UploadAsync(string folder)
+{
+    if (LoadSettings(out var settings) is var code and not 0) return code;
+    var path = Path.GetFullPath(uploadSettings ?? Path.Combine(settings.DataFolder, Strongthium.MusicId.Upload.UploadTarget.FileName));
+    Strongthium.MusicId.Upload.UploadTarget target;
+    try
+    {
+        target = Strongthium.MusicId.Upload.UploadTarget.Load(path);
+    }
+    catch (SettingsException exception)
+    {
+        return Fail(exception.Message, 2);
+    }
+    using var stopping = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, press) =>
+    {
+        press.Cancel = true;
+        stopping.Cancel();
+    };
+    using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+    http.DefaultRequestHeaders.UserAgent.ParseAdd($"music-id/{typeof(Settings).Assembly.GetName().Version}");
+    try
+    {
+        await new Strongthium.MusicId.Upload.PublishedUpload(target, http)
+            .RunAsync(Path.GetFullPath(folder), message => Console.WriteLine(message), stopping.Token);
+        return 0;
+    }
+    catch (OperationCanceledException)
+    {
+        return 130;
+    }
+    catch (Exception exception) when (exception is IOException or InvalidDataException or HttpRequestException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine($"Uploading failed: {exception.Message}");
+        return 1;
+    }
+}
+
+int WriteUploadSettings()
+{
+    var path = uploadSettings;
+    if (path is null)
+    {
+        if (LoadSettings(out var settings) is var code and not 0) return code;
+        path = Path.Combine(settings.DataFolder, Strongthium.MusicId.Upload.UploadTarget.FileName);
+    }
+    try
+    {
+        Strongthium.MusicId.Upload.UploadTarget.WriteEmpty(Path.GetFullPath(path));
+    }
+    catch (SettingsException exception)
+    {
+        return Fail(exception.Message, 1);
+    }
+    Console.WriteLine($"Wrote {Path.GetFullPath(path)}: fill in \"to\" (the bucket's https:// address), \"access-key\" and \"secret-key\", and \"region\" when the address doesn't say it.");
+    return 0;
 }
 
 // status asks the copy that's running: where it listens, and its key, come from the switches or from its file, when that

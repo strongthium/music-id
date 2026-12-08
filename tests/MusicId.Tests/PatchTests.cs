@@ -302,7 +302,7 @@ public sealed class PatchTests
         Assert.Equal(a.Length, b.Length);
         for (int i = 0; i < a.Length; i++) Assert.Equal(a[i] with { Location = 0 }, b[i] with { Location = 0 });
         Assert.Contains(IndexRoll.ReadInts(Path.Combine(AcoustIdFolder.Root(own), "state", "track-updated.bin")), t => t != 0);
-        Assert.True(IndexRoll.ReadRecords<TrackMetaRecord>(Path.Combine(AcoustIdFolder.Root(own), "state", "track-meta.bin")).Any(r => r.Updated != 0));
+        Assert.Contains(IndexRoll.ReadRecords<TrackMetaRecord>(Path.Combine(AcoustIdFolder.Root(own), "state", "track-meta.bin")), r => r.Updated != 0);
         SameIndex(simulation, own, ownIndex, condensed, condensedIndex);
         Assert.True(condensedBytes < jsonBytes, $"{condensedBytes:N0} bytes in music-id's form against {jsonBytes:N0} in AcoustID's");
     }
@@ -439,7 +439,7 @@ public sealed class PatchTests
     /// tracks merged into before; fingerprints sent again, changed, or moved to another track; links counted again,
     /// disabled and enabled again; and rows naming a track whose own row comes a day or two later.
     /// </summary>
-    sealed class Simulation(int seed)
+    internal sealed class Simulation(int seed)
     {
         readonly Random random = new(seed);
         readonly List<int> seen = [];

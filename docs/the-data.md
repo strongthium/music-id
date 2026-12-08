@@ -103,7 +103,10 @@ index, rolled in so it's as of the same day), then each day replayed since as on
 38% of the size of AcoustID's own files for the day. `manifest.json` lists every file with its size and SHA-256, and
 `NOTICE.txt` the credit AcoustID's license asks for. The first time, or with `--base`, it writes a new base; after that,
 only the days since the last time. It needs music-id stopped on that data folder, and AcoustID's days still in the
-downloads. Putting the folder somewhere to download from is up to you: it's files and nothing else.
+downloads. The folder is files and nothing else, so it can be put anywhere to download from. `music-id upload` sends it
+to an S3-compatible bucket, only what's new each time, and `music-id publish D:\published --upload` does both, for a
+schedule. The bucket's address and keys go in `upload.json`, a file of their own. See
+[upload](command-line.md#upload).
 
 Another copy, given `--acoustid-from https://example.org/music-id/` (where the folder is), or the folder itself,
 downloads the base the first time, checks every file against its SHA-256, puts it in place, then replays each published

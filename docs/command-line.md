@@ -10,6 +10,8 @@
 music-id [serve] [settings]
 music-id status [settings]
 music-id settings [settings] | refresh [settings]
+music-id publish <folder> [--base] [--upload] [--upload-settings <file>] [settings]
+music-id upload <folder> [--upload-settings <file>] [settings] | upload --write-upload-settings [<file>]
 music-id service install [settings] | service uninstall [--data <folder>] [--yes]
 music-id about | update [--yes] | help
 ```
@@ -24,6 +26,8 @@ The command comes first; the [settings](settings.md) can follow any of them, in 
 | `status` | asks the copy that's running for its status, and says it in words. See below |
 | `settings` | the settings in use, from the data folder's `music-id.json`. With settings given, it saves them there first, without starting anything |
 | `refresh` | refreshes the data now, whatever the day: asks the copy that's running to, or, with none running, downloads and builds whatever is newer itself, then stops |
+| `publish` | writes the AcoustID data in music-id's own form, for other copies to start from. See below |
+| `upload` | sends what `publish` wrote to an S3-compatible bucket. See below |
 | `service install` | sets music-id up as a service that starts with the machine, with the settings given saved in its `music-id.json`: systemd on Linux (as root), a Windows service (as an administrator). See [Installing and updating](installing.md) |
 | `service uninstall` | stops the service and takes it and the program away, then asks before it deletes the data folder |
 | `about` | who makes music-id, the data's licenses, and whether there's a newer version |
@@ -95,7 +99,7 @@ nothing was newer it says what the data is (`The data is up to date: MusicBrainz
 ## publish
 
 ```
-music-id publish <folder> [--base] [settings]
+music-id publish <folder> [--base] [--upload] [--upload-settings <file>] [settings]
 ```
 
 Writes the AcoustID data in music-id's own form into `<folder>/acoustid/`, for other copies to start from with
@@ -106,6 +110,50 @@ to the data folder's, so it takes no room and no time. See [Publishing the Acous
 
 ```
 Published into D:\published: the base through 2026-12-05 (191.2 GB), and 3 days after it.
+```
+
+With `--upload`, it then does what `upload` does with the same folder, so a schedule needs only the one line.
+
+## upload
+
+```
+music-id upload <folder> [--upload-settings <file>] [settings]
+music-id upload --write-upload-settings [<file>]
+```
+
+Sends the files `publish` wrote in `<folder>` to an S3-compatible bucket, such as OVHcloud's Object Storage, where other
+copies take them from with `--acoustid-from <the bucket's address>`. Each file goes up readable by anyone
+(`public-read`), since that's how a file is made public where a bucket has no policies of its own. The manifest goes up
+last, so it never names a file that isn't there yet. A file the bucket has already, the same size and SHA-256, isn't
+sent again, so after the base only the new days go up. Files over 64 MB go up in parts, four at a time; a part that
+fails is tried again, and an upload that can't finish is called off, so no half-sent parts are left in the bucket.
+
+The bucket's address and keys are never in `music-id.json` or given on the command line. They're in a file of their
+own: `upload.json` in the data folder, or the file `--upload-settings` names. `--write-upload-settings` writes an empty
+one to fill in (readable by its owner only, on Linux), and never writes over one that's there:
+
+```json
+{
+  "to": "https://my-bucket.s3.bhs.io.cloud.ovh.net/",
+  "region": "",
+  "access-key": "",
+  "secret-key": ""
+}
+```
+
+| Name | |
+|---|---|
+| `to` | the bucket's `https://` address. Files go below it as `acoustid/…`, and it's the address copies are given with `--acoustid-from` |
+| `region` | the region the requests are signed for. Left empty, it's the part of the address after `s3.`: `bhs` above |
+| `access-key`, `secret-key` | the S3 keys of a user that can write to the bucket. On OVHcloud: Object Storage, Users, a user with the Object Storage Operator role |
+
+Nothing has to be typed while it runs, so it can run on a schedule, such as daily after the AcoustID refresh:
+`music-id publish D:\published --upload`. Keep the file where only that account can read it.
+
+```
+Uploading acoustid/days/2026/acoustid-2026-12-06.day (0.03 GB)…
+0.0 of 0.1 GB sent, 3.1 MB/s
+Uploaded 3 files (0.1 GB); 77 were there already.
 ```
 
 ## What it returns
