@@ -284,7 +284,7 @@ internal static class IndexRoll
     /// <summary>A file of records, read whole.</summary>
     public static T[] ReadRecords<T>(string path) where T : unmanaged
     {
-        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 20, FileOptions.SequentialScan);
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20, FileOptions.SequentialScan);
         int size = Unsafe.SizeOf<T>();
         if (file.Length % size != 0) throw new InvalidDataException($"{Path.GetFileName(path)} isn't a whole number of records.");
         var records = new T[file.Length / size];

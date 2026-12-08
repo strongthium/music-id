@@ -140,7 +140,7 @@ public static class AcoustIdPublisher
         return new PublishedBase(through, indexName, files);
     }
 
-    static void Pack(string source, string target)
+    internal static void Pack(string source, string target)
     {
         using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 20, FileOptions.SequentialScan);
         using var output = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20);
