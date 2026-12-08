@@ -8,6 +8,7 @@ const string Usage = """
     music-id [serve] [settings]
     music-id status [settings]
     music-id settings [settings] | refresh [settings]
+    music-id publish <folder> [--base] [settings]
     music-id service install [settings] | service uninstall [--data <folder>] [--yes]
     music-id about | update [--yes] | help
 
@@ -18,6 +19,9 @@ const string Usage = """
       settings           the settings in use; with settings given, saves them in music-id.json
       refresh            refreshes the data now: asks the copy that's running, or downloads and builds what's
                          newer, then stops
+      publish            writes the AcoustID data in music-id's own form into <folder>, for other copies to
+                         start from (--acoustid-from): a base the first time, or with --base, then each day
+                         replayed since. Needs the AcoustID days in the downloads and music-id stopped
       service install    sets music-id up as a service that starts with the machine, with the settings given
                          saved in its music-id.json: systemd on Linux (as root), a Windows service (as an
                          administrator)
@@ -36,6 +40,9 @@ const string Usage = """
                               *:7845 for every address. Anything but this computer needs a key
       --key <key>             an API key of 16 characters or more, which every request then sends in the
                               X-Api-Key header. --key none takes it away
+      --acoustid-from <from>  take the AcoustID data published with music-id publish, from an address like
+                              https://example.org/music-id/ or a folder, instead of AcoustID's daily files.
+                              --acoustid-from none goes back to those
       --refresh-days <days>   when to look for MusicBrainz's new export: wed,sat (the default), other days,
                               daily or never. AcoustID's new data is looked for daily
       --auto-update [on|off]  install new versions by itself (default: off, and they're reported in the status)
@@ -56,6 +63,7 @@ var command = "serve";
 string? action = null;
 var yes = false;
 var asService = false;
+var publishBase = false;
 for (var i = 0; i < args.Length; i++)
 {
     try
@@ -67,6 +75,11 @@ for (var i = 0; i < args.Length; i++)
             case "--yes" or "-y": yes = true; break;
             case "--service": asService = true; break;
             case "serve" or "status" or "settings" or "refresh" or "about" or "update" when i == 0: command = args[i]; break;
+            case "publish" when i == 0:
+                command = "publish";
+                action = i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? args[++i] : throw new ArgumentException("publish is followed by the folder to publish into.");
+                break;
+            case "--base" when command == "publish": publishBase = true; break;
             case "service" when i == 0:
                 command = "service";
                 action = i + 1 < args.Length ? args[++i] : null;
@@ -100,6 +113,7 @@ switch (command)
     case "status": return await StatusCommand.RunAsync(StatusSettings());
     case "settings": return SettingsCommand();
     case "refresh": return await RefreshAsync();
+    case "publish": return Publish(action!, publishBase);
 }
 
 // serve
@@ -278,6 +292,39 @@ async Task<int> RefreshAsync()
         ? $"There's nothing to build from in {settings.DownloadsFolder} yet."
         : $"The data is up to date: MusicBrainz export {state.MusicBrainz?.Manifest.Export ?? "(none)"}, AcoustID through {(state.AcoustId is { } a ? a.Manifest.Through.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "(none)")}.");
     return 0;
+}
+
+int Publish(string output, bool makeBase)
+{
+    if (LoadSettings(out var settings) is var code and not 0) return code;
+    using var folderLock = FolderLock.TryTake(settings.DataFolder);
+    if (folderLock is null)
+    {
+        Console.Error.WriteLine($"music-id is running with {settings.DataFolder}: stop it first, so the AcoustID data stays still while it's published.");
+        return 1;
+    }
+    using var stopping = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, press) =>
+    {
+        press.Cancel = true;
+        stopping.Cancel();
+    };
+    try
+    {
+        var manifest = Strongthium.MusicId.AcoustId.AcoustIdPublisher.Publish(settings.DataFolder, settings.DownloadsFolder, Path.GetFullPath(output), makeBase,
+            message => Console.WriteLine(message), stopping.Token);
+        Console.WriteLine($"Published into {Path.GetFullPath(output)}: the base through {manifest.Base!.Through:yyyy-MM-dd} ({manifest.Base.Files.Sum(f => f.Bytes) / 1e9:0.0} GB), and {manifest.Days.Count:N0} days after it.");
+        return 0;
+    }
+    catch (OperationCanceledException)
+    {
+        return 130;
+    }
+    catch (Exception exception) when (exception is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine($"Publishing failed: {exception.Message}");
+        return 1;
+    }
 }
 
 // status asks the copy that's running: where it listens, and its key, come from the switches or from its file, when that

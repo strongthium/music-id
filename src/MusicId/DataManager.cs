@@ -24,7 +24,8 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
     /// <summary>How often the data is looked at for something newer.</summary>
     public static readonly TimeSpan LookEvery = TimeSpan.FromMinutes(30);
 
-    private readonly IAcoustIdSource acoustIdFrom = acoustIdSource ?? new ReplayedDownloads(settings);
+    private readonly IAcoustIdSource acoustIdFrom = acoustIdSource ?? (settings.AcoustIdFrom is null ? new ReplayedDownloads(settings)
+        : new PublishedAcoustId(settings, client ?? (() => FetchClient.Create(connections: 2, program: "music-id"))));
     private readonly Endpoints sources = endpoints ?? Endpoints.Public;
     private readonly TimeProvider time = clock ?? TimeProvider.System;
     private readonly SemaphoreSlim wake = new(0, 1);
@@ -325,7 +326,7 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
             return false;
         }
 
-        logger.LogInformation("Replaying the downloaded AcoustID days and bringing the fingerprint index up to date...");
+        logger.LogInformation("Bringing the AcoustID data up to date from {Where}...", acoustIdFrom.Where);
         var started = DateTimeOffset.UtcNow;
         var percent = -1.0;
         acoustIdBuild = ("Replaying AcoustID's days.", 0);

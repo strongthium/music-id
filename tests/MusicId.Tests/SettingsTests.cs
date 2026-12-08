@@ -141,6 +141,34 @@ public sealed class SettingsTests
     }
 
     [Fact]
+    public void The_AcoustID_data_comes_from_a_published_set_only_when_one_is_given()
+    {
+        using var folder = new WorkFolder();
+        var settings = Settings.Load(folder.Path);
+        Assert.Null(settings.AcoustIdFrom);
+
+        string[] args = ["--acoustid-from", "https://data.example/music-id/"];
+        var switches = new SettingsSwitches();
+        var i = 0;
+        Assert.True(switches.TryTake(args, ref i));
+        Assert.True(switches.ChangesFile);
+        switches.ApplyTo(settings);
+        Assert.Null(settings.Problem());
+        settings.Save();
+        Assert.Contains("\"acoustid-from\": \"https://data.example/music-id/\"", File.ReadAllText(settings.FilePath));
+        Assert.Equal("https://data.example/music-id/", Settings.Load(folder.Path).AcoustIdFrom);
+
+        new SettingsSwitches { AcoustIdFrom = Path.Combine(folder.Path, "published") }.ApplyTo(settings);
+        Assert.Equal(Path.Combine(folder.Path, "published"), settings.AcoustIdFrom);
+        Assert.Contains("--acoustid-from", new Settings { AcoustIdFrom = "published" }.Problem());
+        Assert.Contains("--acoustid-from", new Settings { AcoustIdFrom = "https://" }.Problem());
+
+        new SettingsSwitches { AcoustIdFrom = "none" }.ApplyTo(settings);
+        settings.Save();
+        Assert.Null(Settings.Load(folder.Path).AcoustIdFrom);
+    }
+
+    [Fact]
     public void The_downloads_folder_is_the_data_folders_own_unless_one_is_given()
     {
         using var folder = new WorkFolder();

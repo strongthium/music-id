@@ -101,6 +101,11 @@ public sealed class Settings
     /// own downloads folder.</summary>
     public string? Downloads { get; set; }
 
+    /// <summary>Where the AcoustID data comes from in music-id's own form, published with <c>music-id publish</c>: the
+    /// address of the folder that holds <c>acoustid/</c>, or that folder on this computer. Null replays AcoustID's own
+    /// daily files from the downloads instead.</summary>
+    public string? AcoustIdFrom { get; set; }
+
     /// <summary>The downloads folder in use: <see cref="Downloads"/>, or the data folder's own.</summary>
     public string DownloadsFolder => Downloads ?? Path.Combine(DataFolder, "downloads");
 
@@ -128,6 +133,7 @@ public sealed class Settings
     {
         if (!ListenAddress.TryParse(Listen, out var address)) return ListenProblem(Listen);
         if (Key is { } key && KeyProblem(key) is { } keyProblem) return keyProblem;
+        if (AcoustIdFrom is { } from && AcoustIdFromProblem(from) is { } fromProblem) return fromProblem;
         if (!address.IsLoopback && Key is null)
             return $"music-id answers other computers only with an API key, and {Listen} isn't this computer alone. Set one with --key (16 characters or more), or listen on {DefaultListen}.";
         return null;
@@ -135,6 +141,11 @@ public sealed class Settings
 
     private static string ListenProblem(string listen) =>
         $"--listen takes an address and a port, like {DefaultListen}, [::1]:{DefaultPort}, localhost:{DefaultPort} or *:{DefaultPort}, not \"{listen}\".";
+
+    public static string? AcoustIdFromProblem(string from) =>
+        from.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || from.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            ? Uri.TryCreate(from, UriKind.Absolute, out _) ? null : $"--acoustid-from takes an address like https://example.org/music-id/, not \"{from}\"."
+            : Path.IsPathFullyQualified(from) ? null : $"--acoustid-from takes an address, or a folder given in full, not \"{from}\".";
 
     public static string? KeyProblem(string key)
     {
@@ -188,6 +199,7 @@ public sealed class Settings
         public string? Listen { get; set; }
         public string? Key { get; set; }
         public string? Downloads { get; set; }
+        public string? AcoustidFrom { get; set; }
         public List<string>? RefreshDays { get; set; }
         public bool? AutoUpdate { get; set; }
     }
@@ -209,6 +221,7 @@ public sealed class Settings
         if (form.Listen is not null) settings.Listen = form.Listen;
         if (form.Key is { Length: > 0 }) settings.Key = form.Key;
         if (form.Downloads is { Length: > 0 } downloads) settings.Downloads = Path.GetFullPath(downloads, dataFolder);
+        if (form.AcoustidFrom is { Length: > 0 } from) settings.AcoustIdFrom = from;
         if (form.RefreshDays is not null) settings.RefreshDays = ParseDays(form.RefreshDays);
         if (form.AutoUpdate is { } autoUpdate) settings.AutoUpdate = autoUpdate;
         return settings;
@@ -223,6 +236,7 @@ public sealed class Settings
             Listen = Listen,
             Key = Key ?? "",
             Downloads = Downloads ?? "",
+            AcoustidFrom = AcoustIdFrom ?? "",
             RefreshDays = [.. RefreshDays.Select(day => day.ToString().ToLowerInvariant())],
             AutoUpdate = AutoUpdate,
         };
@@ -259,17 +273,21 @@ public sealed class SettingsSwitches
 {
     public string? Data { get; set; }
     public string? Downloads { get; set; }
+    public string? AcoustIdFrom { get; set; }
     public string? Listen { get; set; }
     public string? Key { get; set; }
     public List<DayOfWeek>? RefreshDays { get; set; }
     public bool? AutoUpdate { get; set; }
 
     /// <summary>Whether a setting the file keeps was given, rather than only the folder.</summary>
-    public bool ChangesFile => Downloads is not null || Listen is not null || Key is not null || RefreshDays is not null || AutoUpdate is not null;
+    public bool ChangesFile => Downloads is not null || AcoustIdFrom is not null || Listen is not null || Key is not null || RefreshDays is not null || AutoUpdate is not null;
 
     public void ApplyTo(Settings settings)
     {
         if (Downloads is not null) settings.Downloads = Downloads.Length == 0 || Downloads.Equals("default", StringComparison.OrdinalIgnoreCase) ? null : Path.GetFullPath(Downloads);
+        if (AcoustIdFrom is not null)
+            settings.AcoustIdFrom = AcoustIdFrom.Length == 0 || AcoustIdFrom.Equals("none", StringComparison.OrdinalIgnoreCase) ? null
+                : AcoustIdFrom.Contains("://", StringComparison.Ordinal) ? AcoustIdFrom : Path.GetFullPath(AcoustIdFrom);
         if (Listen is not null) settings.Listen = Listen;
         if (Key is not null) settings.Key = Key.Length == 0 || Key.Equals("none", StringComparison.OrdinalIgnoreCase) ? null : Key;
         if (RefreshDays is not null) settings.RefreshDays = RefreshDays;
@@ -286,6 +304,7 @@ public sealed class SettingsSwitches
         {
             case "--data": Data = Path.GetFullPath(Next()); break;
             case "--downloads": Downloads = Next(); break;
+            case "--acoustid-from": AcoustIdFrom = Next(); break;
             case "--listen": Listen = Next(); break;
             case "--key": Key = Next(); break;
             case "--refresh-days":
