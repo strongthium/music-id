@@ -235,6 +235,12 @@ first day, and the index takes them all then. An AcoustID answers with the best 
 highest count of any one of them, not a sum). Each index keeps, in `tags.bin`, where its AcoustIDs' tags are; patches
 and roll-ins carry them.
 
+Measured on 2026-12-08, reading the tags of all 5,588 days into a replay made before them: 70 minutes on one thread
+(10.2 GB of files from a hard disk), with 0.2 GB of memory. 183,904,551 sets of tags kept, in 3.4 GB; 59,723,293
+AcoustID tracks with tags, every one with its text; `state/meta-locations.bin` 3.3 GB and `track-tags.bin` 0.7 GB.
+Giving the index its tags (`tags.bin`, 0.9 GB) took 4 seconds. Of the 52,526,897 AcoustIDs with no link to
+MusicBrainz, 44,335,919 (84%) have tags now.
+
 `track_puid`: old MusicDNS PUIDs. Not used.
 
 ### Sizes
