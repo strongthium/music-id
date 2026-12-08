@@ -1,10 +1,14 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Strongthium.MusicId.MusicBrainz;
 
 namespace Strongthium.MusicId.AcoustId;
 
-/// <summary>What an index holds, in its <c>manifest.json</c>.</summary>
+/// <summary>What an index holds, in its <c>manifest.json</c>. <see cref="Docs"/>, <see cref="Tracks"/> and
+/// <see cref="Links"/> count those searched; the files also keep <see cref="DeadDocs"/>, <see cref="DeadTracks"/> and
+/// <see cref="DeadLinks"/> that a patch rolled in replaced (<see cref="IndexRoll"/>). <see cref="Segments"/> are where its
+/// term lists are, when they aren't in its own folder.</summary>
 public sealed record AcoustIdManifest(
     int Format,
     string Codec,
@@ -18,11 +22,35 @@ public sealed record AcoustIdManifest(
     long AllTracks,
     long MergedTracks,
     long AllLinks,
-    long DisabledLinks)
+    long DisabledLinks,
+    long DeadDocs = 0,
+    long DeadTracks = 0,
+    long DeadLinks = 0,
+    IReadOnlyList<TermSegment>? Segments = null)
 {
-    public const int CurrentFormat = 2;
+    /// <summary>3 adds what a roll-in leaves: dead docs, tracks and links, and term lists in segments. An index of format 2
+    /// is one of format 3 without them.</summary>
+    public const int CurrentFormat = 3;
     public const string FileName = "manifest.json";
+
+    public static bool Readable(int format) => format is 2 or CurrentFormat;
+
+    /// <summary>The records in each file: those searched and those replaced.</summary>
+    [JsonIgnore] public long AllDocs => Docs + DeadDocs;
+
+    [JsonIgnore] public long AllIndexTracks => Tracks + DeadTracks;
+
+    [JsonIgnore] public long AllIndexLinks => Links + DeadLinks;
+
+    /// <summary>The segments of term lists, the index's own folder (<paramref name="name"/>) when the manifest names
+    /// none.</summary>
+    public IReadOnlyList<TermSegment> SegmentsOf(string name) => Segments ?? [new TermSegment(name, 0, AllDocs)];
 }
+
+/// <summary>Term lists (<see cref="TermIndex"/>) for docs <see cref="First"/> to <see cref="First"/> +
+/// <see cref="Docs"/> of an index, numbered from 0 within the segment, in <see cref="Folder"/>: a folder below the
+/// folder of indexes, written with '/'.</summary>
+public sealed record TermSegment(string Folder, long First, long Docs);
 
 /// <summary>
 /// Builds the index the server searches, from the replay's tables: every fingerprint, under its AcoustID (after
@@ -75,68 +103,6 @@ internal static class IndexBuilder
             return false;
         tables.SaveUpdateTables(index);
         return true;
-    }
-
-    /// <summary>
-    /// Folds a patch into a new index, as <see cref="Build"/> would build it from the replay, without reading the
-    /// archive: the tables are made again from the replay's, and the term lists are those of the index in use and its
-    /// patch, renumbered. Returns null when what's in use doesn't account for every fingerprint as the replay has it;
-    /// then the index has to be built in full.
-    /// </summary>
-    public static AcoustIdManifest? Merge(AcoustIdReplay replay, AcoustIdStore current, string output, Action<double, string>? progress, CancellationToken cancel)
-    {
-        var through = replay.Through ?? throw new InvalidOperationException("Nothing has been replayed yet.");
-        if (through != current.Manifest.Through) return null;
-        Directory.CreateDirectory(output);
-        var tables = IndexTables.Compute(replay, progress is null ? null : (f, m) => progress(0.2 * f, m));
-
-        // Each live doc of what's in use, and where it goes in the new index. Every new doc has to have exactly one,
-        // the same fingerprint at the same place in the archive, under the same AcoustID.
-        progress?.Invoke(0.2, "Matching the patch to the index…");
-        long total = current.Docs, baseDocs = current.BaseDocs;
-        var map = new int[total];
-        var taken = new bool[tables.Docs.Length];
-        long live = 0;
-        for (int d = 0; d < total; d++)
-        {
-            map[d] = -1;
-            if (!current.IsLive(d)) continue;
-            int id = current.FingerprintId(d);
-            int n = id < tables.DocOf.Length ? tables.DocOf[id] : -1;
-            if (n < 0 || taken[n] || tables.Docs[n].Location != current.Location(d)
-                || tables.Tracks[tables.Docs[n].Track].Id != current.TrackId(current.Track(d)))
-                return null;
-            taken[n] = true;
-            map[d] = n;
-            live++;
-        }
-        if (live != tables.Docs.Length) return null;
-        taken = null!;
-
-        tables.Save(output);
-        var manifest = tables.Manifest(through, 0);
-        long universe = tables.Docs.Length;
-        tables = null;
-        GC.Collect();   // the tables are written: give their memory back before the lists need it
-
-        var postings = TermIndex.Write(output, universe, bucket =>
-        {
-            // Sized once: the bucket's entries, those of docs no longer searched included.
-            var raw = new byte[6 * (current.BaseTerms.Entries(bucket) + (current.PatchTerms?.Entries(bucket) ?? 0))];
-            int n = 0;
-            void Add(int key, ReadOnlySpan<int> docs, long offset)
-            {
-                foreach (var doc in docs)
-                    if (map[offset + doc] is var to and >= 0) TermIndex.PutEntry(raw, n++, to, key);
-            }
-            current.BaseTerms.ReadBucket(bucket, (key, docs) => Add(key, docs, 0));
-            current.PatchTerms?.ReadBucket(bucket, (key, docs) => Add(key, docs, baseDocs));
-            return (raw, n);
-        }, fraction => progress?.Invoke(0.25 + 0.75 * fraction, "Merging the patch into the fingerprint index…"), cancel);
-
-        manifest = manifest with { Postings = postings };
-        File.WriteAllText(Path.Combine(output, AcoustIdManifest.FileName), JsonSerializer.Serialize(manifest, AcoustIdReplay.Json.Options));
-        return manifest;
     }
 
     static long WriteTerms(DocRecord[] docs, AcoustIdReplay replay, string output, Action<double, string>? progress, CancellationToken cancel)

@@ -286,7 +286,8 @@ but older versions of rows, the JSON text and parts of a second:
   measured once on 43,785 fingerprints of 2011, 2016 and 2026, and ships in the program;
 - `acoustid/index/`: every fingerprint, under its AcoustID after merges, with each one's query terms (as AcoustID
   takes them) in Elias-Fano lists, and the recordings each AcoustID links to (none for about 60% of fingerprints).
-  Index format 2; format 1 held only the fingerprints of linked AcoustIDs, and is built again;
+  Index format 3, which reads format 2 as it is; format 1 held only the fingerprints of linked AcoustIDs, and is built
+  again;
 - `acoustid/state/changes/`: for each batch of days, the ids its rows touched (tracks, fingerprints, links), kept until an
   index holds them all;
 - `acoustid/index/<day>/update-*.bin`: beside each index, what a patch needs to find what a change touches without
@@ -294,15 +295,24 @@ but older versions of rows, the JSON text and parts of a second:
   before links were combined, and the fingerprints and links that resolve to nothing yet. The server doesn't read them;
 - `acoustid/index/<day>/patch-<day>/`: the days since the index was built: the new docs and their lists, the AcoustIDs
   that are new or answer differently now (merged, or links added, changed or disabled), the index's docs no longer
-  searched or now under another AcoustID, and the index's AcoustIDs the patch answers for now.
+  searched or now under another AcoustID, and the index's AcoustIDs the patch answers for now; and for rolling it in,
+  the links before combining of each AcoustID answered again, and what's kept but not indexed;
+- an index a patch was rolled into (format 3) keeps the docs, AcoustIDs and links the patch replaced, numbered as they
+  were, and lists them in `dead.bin` and `dead-tracks.bin`. Its `manifest.json` names the segments of term lists it
+  reads, which stay in the folders of the indexes and patches that wrote them: those folders are emptied of all but
+  their lists. Format 2 is format 3 without these.
 
 The replay saves its progress after each batch of about 4 GB of files and continues from there after a stop. After each
 replay the index is patched: the patch is made again, beside the one in use, from the ids the days since the index
 touched, and only new fingerprints are read from the archive. A patch answers exactly as an index built in full from
 the same days; the tests check that on made-up days with merges (chains of them too), fingerprints sent again, changed
 or moved, links disabled and enabled again, and rows naming tracks that come later. A patch can't follow a merge being
-undone; then the index is built in full. Once a patch reaches 1% of its index, it's merged into a new index from the
-lists of both, renumbered, giving the very files a full build would.
+undone; then the index is built in full. Once a patch reaches 0.25% of its index, it's rolled into a new index: the
+tables are copied with the patch applied, the AcoustID tracks are followed again from the replay for the tables a patch
+needs, and the term lists stay where they are, as segments. The tests roll in four times over, and each time check the
+new index against one built in full from the same days: the same fingerprints searched, with the same values, AcoustID
+and recordings; every AcoustID track answered by the same AcoustID with the same links; the same fingerprints and
+links left loose; and the same answers.
 
 Matching follows AcoustID's: the same 120 query terms, up to 20 candidates sharing more than a tenth of the best one's
 terms, songs within 7 seconds of the asked duration, the same score (best alignment within 80 values, bit errors over
@@ -343,9 +353,14 @@ The patch, measured on 2026-12-08 with the same data: an index built through 202
 patched with 2026-12-05 (15,236 new fingerprints, 11,587 AcoustIDs and 6,608 links touched) in 2.5 seconds after the
 replay's tables were open (8 more), using 5.5 GB at its peak; the patch is 184 MB. 654 lookups (the 54 songs, and 300
 stored fingerprints, whole and with bits wrong) answered the same from it as from the index built through 2026-12-05.
-Warm, a lookup took 3.2 ms with the patch and 3.1 ms without. Merged, it gave the very files of that index, all
-11,412,418,233 terms, in 8.6 minutes, with 22.7 GB of memory at the peak. Adding the patch tables to an index built
-before them took 42 seconds.
+Warm, a lookup took 3.2 ms with the patch and 3.1 ms without. Adding the patch tables to an index built before them
+took 42 seconds.
+
+Rolled in, also on 2026-12-08: 35 seconds, with 1.4 GB of memory at the peak (4.6 GB counting the replay's tables,
+read from their files). The new index holds what the index built through 2026-12-05 holds, to the number: 95,222,388
+fingerprints, 76,153,226 AcoustIDs, 26,971,769 links, 11,412,418,233 terms. The same 654 lookups answered the same
+from both, and a warm lookup took 2.9 ms from its two segments. The merge it replaced wrote every list again: 8.6
+minutes and 22.7 GB.
 ## Licenses
 
 Each project's own words: the `COPYING` file inside each MusicBrainz export file, MusicBrainz's

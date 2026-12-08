@@ -6,20 +6,19 @@ namespace Strongthium.MusicId.Tests;
 
 /// <summary>
 /// The daily patch: an index brought up to date with a patch has to answer exactly as one built in full from the same
-/// days, and merging the patch has to give the same files as building in full.
+/// days, and so does the index a patch is rolled into, again and again, with tables that say the same as a full build's.
 /// </summary>
 public sealed class PatchTests
 {
     static readonly DateOnly Day1 = new(2011, 8, 19);
-    static readonly string[] Indexed = ["tracks.bin", "links.bin", "terms.bin", "counts.bin", "directory.bin",
-        "update-tracks.bin", "update-docs.bin", "update-links.bin", "update-loose.bin"];
+    static readonly string[] Lists = ["counts.bin", "directory.bin", "terms.bin"];
 
     [Theory]
     [InlineData(1, 1, 12)]
     [InlineData(2, 4, 12)]
     [InlineData(3, 9, 14)]
     [InlineData(4, 2, 10)]
-    public void A_patched_index_answers_as_one_built_in_full_and_merges_into_the_same_files(int seed, int split, int days)
+    public void A_patched_index_answers_as_one_built_in_full_and_rolls_in_without_writing_its_lists_again(int seed, int split, int days)
     {
         using var work = new WorkFolder();
         var downloads = Path.Combine(work.Path, "downloads");
@@ -54,28 +53,43 @@ public sealed class PatchTests
             SameAnswers(simulation, fullStore, patchedStore);
         }
 
-        // Merged, the patch gives the files a full build gives, and the old index and patch can go.
-        var merged = AcoustIdFolder.Merge(patched, null, cancel)!;
-        Assert.False(IsPatch(merged));
-        Assert.Equal(merged, AcoustIdFolder.Current(patched));
-        foreach (var file in Indexed)
-            Assert.True(File.ReadAllBytes(Path.Combine(built, file)).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(merged, file))), $"{file} differs");
-        SameDocs(full, built, patched, merged);
-        AcoustIdFolder.RemoveOld(patched, merged);
-        Assert.False(Directory.Exists(Path.GetDirectoryName(last)));
+        // Rolled in, the patch makes an index that says what a full build says, and the old index and patch keep only
+        // their term lists, which the new one reads.
+        var rolled = AcoustIdFolder.RollIn(patched, null, cancel)!;
+        Assert.False(IsPatch(rolled));
+        Assert.Equal(rolled, AcoustIdFolder.Current(patched));
+        SameIndex(simulation, full, built, patched, rolled);
+        AcoustIdFolder.RemoveOld(patched, rolled);
+        Assert.Equal(Lists, Directory.EnumerateFiles(Path.GetDirectoryName(last)!).Select(Path.GetFileName).Order());
+        Assert.Equal(Lists, Directory.EnumerateFiles(last!).Select(Path.GetFileName).Order());
         Assert.Empty(Directory.EnumerateFiles(AcoustIdChanges.Folder(AcoustIdFolder.Root(patched))));
+        SameIndex(simulation, full, built, patched, rolled);
 
-        // And the merged index is patched again from there.
-        simulation.Write(downloads, days + 2);
-        var again = AcoustIdFolder.Build(patched, downloads, null, cancel);
-        Assert.True(IsPatch(again!));
-        Assert.Equal(merged, Path.GetDirectoryName(again));
-        var fresh = Path.Combine(work.Path, "fresh");
-        var rebuilt = AcoustIdFolder.Build(fresh, downloads, null, cancel)!;
-        Assert.False(IsPatch(rebuilt));
-        using var againStore = new AcoustIdStore(again!, AcoustIdFolder.ArchiveFolder(patched));
-        using var rebuiltStore = new AcoustIdStore(rebuilt, AcoustIdFolder.ArchiveFolder(fresh));
-        SameAnswers(simulation, rebuiltStore, againStore);
+        // Patched and rolled in again, and again, its newest term lists merged as they pile up: always as a full build.
+        string current = rolled;
+        int merges = 0;
+        for (int round = 1; round <= 4; round++)
+        {
+            simulation.Write(downloads, days + 2 * round);
+            var again = AcoustIdFolder.Build(patched, downloads, null, cancel)!;
+            Assert.True(IsPatch(again));
+            Assert.Equal(current, Path.GetDirectoryName(again));
+            var fresh = Path.Combine(work.Path, $"fresh{round}");
+            var rebuilt = AcoustIdFolder.Build(fresh, downloads, null, cancel)!;
+            Assert.False(IsPatch(rebuilt));
+            using (var againStore = new AcoustIdStore(again, AcoustIdFolder.ArchiveFolder(patched)))
+            using (var rebuiltStore = new AcoustIdStore(rebuilt, AcoustIdFolder.ArchiveFolder(fresh)))
+                SameAnswers(simulation, rebuiltStore, againStore);
+
+            current = AcoustIdFolder.RollIn(patched, null, cancel)!;
+            Assert.False(IsPatch(current));
+            AcoustIdFolder.RemoveOld(patched, current);
+            SameIndex(simulation, fresh, rebuilt, patched, current);
+            using var store = new AcoustIdStore(current, AcoustIdFolder.ArchiveFolder(patched));
+            Assert.InRange(store.SegmentCount, 1, IndexRoll.MaxSegments);
+            merges += store.BaseManifest.Segments!.Count(s => s.Folder.Contains("/segment-"));
+        }
+        Assert.True(merges > 0, "the newest term lists should have been merged at least once");
     }
 
     [Fact]
@@ -133,20 +147,76 @@ public sealed class PatchTests
         }
     }
 
-    /// <summary>The same docs: only where each data folder's archive keeps a fingerprint differs.</summary>
-    static void SameDocs(string expectedData, string expected, string actualData, string actual)
+    /// <summary>
+    /// An index rolled in says what one built in full says, though it numbers things differently: the same fingerprints
+    /// searched, each with the same values under the same AcoustID and recordings; every AcoustID track answered by the
+    /// same AcoustID, with the same links before combining; the same fingerprints and links left loose; and the same
+    /// answers. An AcoustID a roll-in keeps with neither fingerprints nor links counts as none.
+    /// </summary>
+    static void SameIndex(Simulation simulation, string expectedData, string expected, string actualData, string actual)
     {
         using var a = new AcoustIdStore(expected, AcoustIdFolder.ArchiveFolder(expectedData));
         using var b = new AcoustIdStore(actual, AcoustIdFolder.ArchiveFolder(actualData));
-        Assert.Equal(a.Docs, b.Docs);
-        for (int doc = 0; doc < a.Docs; doc++)
+        Assert.Equal((a.Manifest.Through, a.Manifest.Docs, a.Manifest.Links, a.Manifest.Fingerprints, a.Manifest.AllTracks, a.Manifest.MergedTracks, a.Manifest.AllLinks, a.Manifest.DisabledLinks),
+            (b.Manifest.Through, b.Manifest.Docs, b.Manifest.Links, b.Manifest.Fingerprints, b.Manifest.AllTracks, b.Manifest.MergedTracks, b.Manifest.AllLinks, b.Manifest.DisabledLinks));
+
+        var x = Searched(a);
+        var y = Searched(b);
+        Assert.Equal(x.Keys.Order(), y.Keys.Order());
+        foreach (var (id, d) in x)
         {
-            Assert.Equal((a.FingerprintId(doc), a.Track(doc), a.Length(doc), a.Count(doc)), (b.FingerprintId(doc), b.Track(doc), b.Length(doc), b.Count(doc)));
-            uint[] x = new uint[a.Count(doc)], y = new uint[b.Count(doc)];
-            a.Read(doc, x);
-            b.Read(doc, y);
-            Assert.Equal(x, y);
+            int e = y[id];
+            Assert.Equal((a.AcoustIdOf(a.Track(d)), a.Length(d), a.Count(d)), (b.AcoustIdOf(b.Track(e)), b.Length(e), b.Count(e)));
+            Assert.Equal(a.Recordings(a.Track(d)), b.Recordings(b.Track(e)));
+            uint[] u = new uint[a.Count(d)], v = new uint[b.Count(e)];
+            a.Read(d, u);
+            b.Read(e, v);
+            Assert.Equal(u, v);
         }
+
+        var used = new HashSet<int>();
+        for (int d = 0; d < b.Docs; d++) if (b.IsLive(d)) used.Add(b.Track(d));
+        var p = Tables(expected, null);
+        var q = Tables(actual, used);
+        Assert.Equal(p.Docs, q.Docs);
+        Assert.Equal(p.Loose, q.Loose);
+        int tracks = Math.Max(p.TrackOf.Length, q.TrackOf.Length);
+        for (int t = 0; t < tracks; t++)
+            Assert.Equal(t < p.TrackOf.Length ? p.TrackOf[t] : null, t < q.TrackOf.Length ? q.TrackOf[t] : null);
+        SameAnswers(simulation, a, b);
+    }
+
+    static Dictionary<int, int> Searched(AcoustIdStore store)
+    {
+        var docs = new Dictionary<int, int>();
+        for (int d = 0; d < store.Docs; d++)
+            if (store.IsLive(d)) docs.Add(store.FingerprintId(d), d);
+        return docs;
+    }
+
+    /// <summary>What an index's tables for patches say, in its own numbering's stead: for each AcoustID track, the
+    /// AcoustID answering for it and its links before combining; the fingerprints searched; and those left loose.</summary>
+    static (string?[] TrackOf, int[] Docs, int[] Loose) Tables(string folder, HashSet<int>? used)
+    {
+        var tracks = IndexRoll.ReadRecords<IndexTrack>(Path.Combine(folder, "tracks.bin"));
+        var trackOf = IndexRoll.ReadInts(Path.Combine(folder, "update-tracks.bin"));
+        var docOf = IndexRoll.ReadInts(Path.Combine(folder, "update-docs.bin"));
+        var loose = IndexRoll.ReadInts(Path.Combine(folder, "update-loose.bin"));
+        var sources = IndexRoll.ReadRecords<SourceLink>(Path.Combine(folder, "update-links.bin"))
+            .GroupBy(s => s.IndexTrack)
+            .ToDictionary(g => g.Key, g => string.Join(";", g.Select(s => $"{s.Track}/{s.Mbid.ToGuid()}/{s.SubmissionCount}").Order()));
+        var said = new string?[trackOf.Length];
+        for (int t = 0; t < trackOf.Length; t++)
+        {
+            int i = trackOf[t];
+            if (i < 0) continue;
+            var links = sources.GetValueOrDefault(i, "");
+            if (used is not null && links.Length == 0 && !used.Contains(i)) continue;
+            said[t] = $"{tracks[i].Id}:{tracks[i].Gid.ToGuid()}:{links}";
+        }
+        int fingerprints = loose[0];
+        return (said, Enumerable.Range(0, docOf.Length).Where(id => docOf[id] >= 0).ToArray(),
+            [.. loose.AsSpan(2, fingerprints).ToArray().Order(), -1, .. loose.AsSpan(2 + fingerprints).ToArray().Order()]);
     }
 
     static bool IsPatch(string folder) => File.Exists(Path.Combine(folder, AcoustIdPatchManifest.FileName));

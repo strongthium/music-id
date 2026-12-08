@@ -75,9 +75,13 @@ The patch holds every day since the index was built, and is searched with it: lo
 from an index built in full, and take about as long (3.2 ms against 3.1 ms, warm, with a day's patch). Each refresh
 makes the patch again, beside the one in use, and switches to it.
 
-Once the patch has grown to 1% of the index (about two months of AcoustID's days), it's merged into a new index, in
-the background: from the lists of the index and the patch, without reading every fingerprint again. Lookups go on
-meanwhile, from the index and patch in use.
+Once the patch has grown to 0.25% of the index (about two weeks of AcoustID's days), it's rolled into a new index, in
+the background, in about half a minute. The new index keeps the term lists of the old one and the patch where they
+are, and reads them as segments, one after another: only its tables are written again (about 6.5 GB), from the old
+ones with the patch applied. Lookups go on meanwhile, from the index and patch in use, and take as long afterwards
+(2.9 ms, warm). When the newer segments pile up (more than four in all, or the newest as big as half the one before),
+they're merged into one, which costs only the time of those segments. The lists of the index built in full are only
+ever written again by a full build.
 
 An index built by music-id 1.0.0.0 gets the small tables a patch needs the first time new days come (about 1.6 GB, in
 42 seconds with the tables on an SSD). A patch can't follow AcoustID undoing a merge; then the index is built in
@@ -92,11 +96,11 @@ Measured on an 8-core, 16-thread PC with 64 GB of memory, the data on a hard dis
 |---|---|---|
 | **Downloaded** | 8.5 GB | 423 GB |
 | **Built** | 9.0 GB | 199.1 GB: the fingerprints 154.1 GB, the tables 7.3 GB, the index 36.1 GB, and 1.6 GB of tables for patching it |
-| **While rebuilding** | twice that, for a moment: the new export beside the one in use | another index beside the one in use, while a patch is merged |
+| **While rebuilding** | twice that, for a moment: the new export beside the one in use | a second copy of the index's tables (about 6.5 GB), while a patch is rolled in |
 | **First build** | 3.2 minutes | 2 hours 40 minutes replaying, then 54 minutes indexing |
 | **Memory at the peak** | 14.2 GB | 38.5 GB, while indexing |
-| **Each update** | the whole export again, twice a week: 3.2 minutes | each day, about 15 seconds: 8 opening the tables, a second or two replaying, 2.5 patching (2026-12-05, 15,236 new fingerprints). The patch: 184 MB after one day, most of it every term's list length; about 0.6 GB by the time it's merged (estimated) |
-| **Merging the patch** | | 8.6 minutes and 22.7 GB of memory, onto an SSD, every two months or so |
+| **Each update** | the whole export again, twice a week: 3.2 minutes | each day, about 15 seconds: 8 opening the tables, a second or two replaying, 2.5 patching (2026-12-05, 15,236 new fingerprints). The patch: 184 MB after one day, most of it every term's list length; about 0.3 GB by the time it's rolled in (estimated) |
+| **Rolling the patch in** | | 35 seconds and 1.4 GB of memory, onto an SSD, every two weeks or so |
 | **Holds** | 41.3 million recordings, 6.0 million releases, 59.4 million tracks | 95.2 million fingerprints on 76.2 million AcoustIDs, 27.0 million links to recordings |
 
 Answers are read from the built files as they're needed, so the server itself uses little memory, and the operating
@@ -117,10 +121,12 @@ acoustid/state/                    every AcoustID, fingerprint and link, as repl
 acoustid/state/changes/            what each batch of days touched, until an index holds it
 acoustid/archive/                  every fingerprint, condensed to about 14 bits a value
 acoustid/index/current             which index is in use
-acoustid/index/2026-12-05/         an index, named after its last day
-acoustid/index/2026-12-05/patch    which patch of it is in use
-acoustid/index/2026-12-05/patch-2026-12-07/
+acoustid/index/2026-12-19/         an index, named after its last day
+acoustid/index/2026-12-19/patch    which patch of it is in use
+acoustid/index/2026-12-19/patch-2026-12-21/
                                    a patch: the days since, searched with the index
+acoustid/index/2026-12-05/         an older index a patch was rolled out of: only its term
+                                   lists are left, which the index in use reads
 acoustid/index/next/               an index being made
 ```
 

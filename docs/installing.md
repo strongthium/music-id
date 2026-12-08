@@ -17,7 +17,7 @@ with `service install`. music-id-fetch, which downloads the data it builds from,
 | **The server** | the [ASP.NET Core Runtime 10](https://dotnet.microsoft.com/download/dotnet/10.0) or a later one, on x64 Linux or Windows. It needs the ASP.NET Core Runtime rather than the plain .NET one because its web server, Kestrel, comes with it: that way the program brings no packages of its own |
 | **On Linux** | OpenSSL 3 (`libssl.so.3`), which .NET uses for HTTPS. Fedora 45 and later come with OpenSSL 4, which .NET can't use yet: `sudo dnf install openssl3-libs` puts OpenSSL 3 beside it, and Fedora's own .NET brings it with it. Without it, music-id says so and stops |
 | **Disk** | about 9 GB for the MusicBrainz data and 198 GB for the AcoustID data, besides the downloads (431 GB), and room for a second copy of what's being rebuilt. See [The data](the-data.md#how-big-and-how-long) |
-| **Memory** | building the MusicBrainz data took 14 GB at its peak, and indexing the AcoustID data 38.5 GB, on a PC with 64 GB. After that, a day's AcoustID patch took about 5.5 GB, and merging the patch into a new index, every two months or so, 22.7 GB. Answering takes much less: the data is read from its files as it's needed |
+| **Memory** | building the MusicBrainz data took 14 GB at its peak, and indexing the AcoustID data 38.5 GB, on a PC with 64 GB. After that, a day's AcoustID patch took about 5.5 GB, and rolling the patch into the index, every two weeks or so, 1.4 GB. Answering takes much less: the data is read from its files as it's needed |
 | **`service install` on Linux** | systemd, and root |
 | **`service install` on Windows** | an administrator's prompt |
 

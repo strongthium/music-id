@@ -217,23 +217,23 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
         var musicBrainz = BuildMusicBrainz(stop);
         if (stop.IsCancellationRequested) return musicBrainz;
         var acoustIdBuilt = BuildAcoustId(stop);
-        if (!stop.IsCancellationRequested && state.AcoustId is not null && AcoustIdFolder.ShouldMerge(settings.DataFolder)) MergeAcoustId(stop);
+        if (!stop.IsCancellationRequested && state.AcoustId is not null && AcoustIdFolder.ShouldRollIn(settings.DataFolder)) RollInAcoustId(stop);
         return musicBrainz || acoustIdBuilt;
     }
 
-    /// <summary>Merges the AcoustID patch in use into a new index, beside what's in use, which goes on answering.</summary>
-    private void MergeAcoustId(CancellationToken stop)
+    /// <summary>Rolls the AcoustID patch in use into a new index, beside what's in use, which goes on answering.</summary>
+    private void RollInAcoustId(CancellationToken stop)
     {
         var patch = state.AcoustId?.PatchManifest;
-        logger.LogInformation("Merging the AcoustID patch ({Changes:N0} fingerprints added, dropped or moved since {Since:yyyy-MM-dd}) into a new index...",
+        logger.LogInformation("Rolling the AcoustID patch ({Changes:N0} fingerprints added, dropped or moved since {Since:yyyy-MM-dd}) into a new index...",
             patch?.Changes ?? 0, patch?.BaseThrough);
         var started = DateTimeOffset.UtcNow;
         var percent = -1.0;
-        acoustIdBuild = ("Merging the patch into the fingerprint index.", 0);
+        acoustIdBuild = ("Rolling the patch into the fingerprint index.", 0);
         Report(building: null);
         try
         {
-            var folder = AcoustIdFolder.Merge(settings.DataFolder, (fraction, message) =>
+            var folder = AcoustIdFolder.RollIn(settings.DataFolder, (fraction, message) =>
             {
                 var rounded = Math.Floor(fraction * 1000) / 10;
                 if (rounded <= percent) return;
@@ -245,17 +245,17 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
             var store = new AcoustIdStore(folder, AcoustIdFolder.ArchiveFolder(settings.DataFolder));
             var old = state.AcoustId;
             SwapAcoustId(store);
-            logger.LogInformation("Merged the AcoustID patch into a new index in {Took}: {Docs:N0} fingerprints of {Tracks:N0} AcoustIDs, through {Through:yyyy-MM-dd}",
+            logger.LogInformation("Rolled the AcoustID patch into a new index in {Took}: {Docs:N0} fingerprints of {Tracks:N0} AcoustIDs, through {Through:yyyy-MM-dd}",
                 Took(DateTimeOffset.UtcNow - started), store.Manifest.Docs, store.Manifest.Tracks, store.Manifest.Through);
             if (old is not null) _ = RemoveIndexWhenClosedAsync(old);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
-            logger.LogInformation("Stopped merging the AcoustID patch; the index and patch in use are as they were.");
+            logger.LogInformation("Stopped rolling in the AcoustID patch; the index and patch in use are as they were.");
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or OutOfMemoryException or System.Text.Json.JsonException)
         {
-            logger.LogError("Merging the AcoustID patch failed, and the index and patch in use are as they were: {Message}", exception.Message);
+            logger.LogError("Rolling in the AcoustID patch failed, and the index and patch in use are as they were: {Message}", exception.Message);
         }
         finally
         {

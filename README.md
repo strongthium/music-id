@@ -199,7 +199,7 @@ The data is kept up to date while the server runs; every half hour it looks for 
   downloads: a folder given with `--downloads` is music-id-fetch's to keep up to date, and is only read.
 - **AcoustID:** for now, the AcoustID days in the downloads folder are replayed as they arrive, and the index is patched
   with them: only what those days changed is looked at, so a day takes seconds, not the hour a whole index takes, and
-  lookups answer exactly as from a whole index. Every two months or so the patch is merged into a new index in the
+  lookups answer exactly as from a whole index. Every two weeks or so the patch is rolled into the index, in about half a minute, in the
   background. music-id will take AcoustID's data already in its own condensed form, when that's published; the API
   won't change for it.
 - Each new build is made beside the data in use and switched to once it's finished. A download or build that fails

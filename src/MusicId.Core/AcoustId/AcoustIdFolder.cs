@@ -8,7 +8,9 @@ namespace Strongthium.MusicId.AcoustId;
 /// kept and added to), and <c>acoustid/index/</c>: indexes, each built beside the one in use and then switched to (as
 /// the MusicBrainz builds are), and inside the one in use, the patch of the days since it was built
 /// (<see cref="IndexPatch"/>), made again after each refresh and switched to the same way. Once a patch has grown to
-/// about 1% of its index, it's merged into a new index (<see cref="Merge"/>).
+/// about 0.25% of its index (a fortnight of AcoustID's days), it's rolled into a new index (<see cref="RollIn"/>), which
+/// keeps the term lists of the old one and the patch where they are: an old index's folder is kept for them, emptied of
+/// everything else.
 /// </summary>
 public static class AcoustIdFolder
 {
@@ -17,9 +19,9 @@ public static class AcoustIdFolder
     const string PatchFile = "patch";
     const string PatchNextFolder = "patch-next";
 
-    /// <summary>A patch is merged into a new index once it adds, drops or moves this many docs, or 1% of the index's,
+    /// <summary>A patch is rolled into a new index once it adds, drops or moves this many docs, or 0.25% of the index's,
     /// whichever is more.</summary>
-    public const long MergeAfterChanges = 10_000;
+    public const long RollInAfterChanges = 10_000;
 
     public static string Root(string dataFolder) => Path.Combine(dataFolder, "acoustid");
 
@@ -88,11 +90,11 @@ public static class AcoustIdFolder
         var manifest = ReadManifest(index);
         if (manifest is null) return null;
         var patch = ReadPatch(Current(dataFolder));
-        return patch is null || patch.Format != AcoustIdPatchManifest.CurrentFormat ? manifest : patch.Apply(manifest);
+        return patch is null || !AcoustIdPatchManifest.Readable(patch.Format) ? manifest : patch.Apply(manifest);
     }
 
     static bool Usable(AcoustIdManifest? manifest, FingerprintCodec codec) =>
-        manifest is not null && manifest.Format == AcoustIdManifest.CurrentFormat && manifest.Codec == codec.Id;
+        manifest is not null && AcoustIdManifest.Readable(manifest.Format) && manifest.Codec == codec.Id;
 
     /// <summary>Whether downloaded days wait to be replayed, or what's in use is behind the replay or of an older
     /// format.</summary>
@@ -152,44 +154,47 @@ public static class AcoustIdFolder
             }
         }
 
-        return BuildIndex(dataFolder, replay, through, false, null, (fraction, message) => progress?.Invoke(0.8 + 0.2 * fraction, message), cancel);
+        return BuildIndex(dataFolder, replay, through, null, (fraction, message) => progress?.Invoke(0.8 + 0.2 * fraction, message), cancel);
     }
 
-    /// <summary>Whether the patch in use has grown enough to be merged into a new index.</summary>
-    public static bool ShouldMerge(string dataFolder)
+    /// <summary>Whether the patch in use has grown enough to be rolled into a new index.</summary>
+    public static bool ShouldRollIn(string dataFolder)
     {
         var patch = ReadPatch(Current(dataFolder));
         var index = ReadManifest(CurrentIndex(dataFolder));
-        return patch is not null && index is not null && patch.Changes >= Math.Max(index.Docs / 100, MergeAfterChanges);
+        // A patch of an older format is made again by the next refresh, and rolled in then: rolling it in now would
+        // mean building the index in full.
+        return patch is not null && index is not null && patch.Format == AcoustIdPatchManifest.CurrentFormat
+            && patch.Changes >= Math.Max(index.Docs / 400, RollInAfterChanges);
     }
 
     /// <summary>
-    /// Merges the patch in use into a new index, and makes it the one in use, without reading the archive: or reading
-    /// it, when the patch doesn't account for every fingerprint the replay has. Returns its folder, or null when there's
-    /// no patch, or the replay has moved on since it was made.
+    /// Rolls the patch in use into a new index (<see cref="IndexRoll"/>), and makes it the one in use: or builds one in
+    /// full, when the patch can't be rolled in. Returns its folder, or null when there's no patch, or the replay has
+    /// moved on since it was made.
     /// </summary>
-    public static string? Merge(string dataFolder, Action<double, string>? progress, CancellationToken cancel)
+    public static string? RollIn(string dataFolder, Action<double, string>? progress, CancellationToken cancel)
     {
         var current = Current(dataFolder);
         var patch = ReadPatch(current);
         if (current is null || patch is null) return null;
         using var replay = new AcoustIdReplay(Root(dataFolder));
         if (replay.Through != patch.Through) return null;
-        return BuildIndex(dataFolder, replay, patch.Through, true, current, progress, cancel);
+        return BuildIndex(dataFolder, replay, patch.Through, current, progress, cancel);
     }
 
-    static string BuildIndex(string dataFolder, AcoustIdReplay replay, DateOnly through, bool merge, string? current, Action<double, string>? progress, CancellationToken cancel)
+    static string BuildIndex(string dataFolder, AcoustIdReplay replay, DateOnly through, string? patch, Action<double, string>? progress, CancellationToken cancel)
     {
         var indexes = IndexRoot(dataFolder);
         Directory.CreateDirectory(indexes);
         var next = Path.Combine(indexes, NextFolder);
         TryDelete(next);
+        var name = Unique(indexes, Day(through));
         try
         {
             AcoustIdManifest? built = null;
-            if (merge)
-                using (var store = new AcoustIdStore(current!, ArchiveFolder(dataFolder)))
-                    built = IndexBuilder.Merge(replay, store, next, progress, cancel);
+            if (patch is not null)
+                built = IndexRoll.Build(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(patch))!, patch, replay, next, name, progress, cancel);
             if (built is null)
             {
                 TryDelete(next);
@@ -202,7 +207,6 @@ public static class AcoustIdFolder
             throw;
         }
 
-        var name = Unique(indexes, Day(through));
         Directory.Move(next, Path.Combine(indexes, name));
         Point(indexes, CurrentFile, name);
         AcoustIdChanges.Prune(Root(dataFolder), through);
@@ -218,8 +222,11 @@ public static class AcoustIdFolder
         return unique;
     }
 
-    /// <summary>Deletes the indexes and patches other than <paramref name="keep"/> (what's open: a patch, or an index)
-    /// and its index. One still open is left for the next time; so is one being built.</summary>
+    /// <summary>
+    /// Deletes the indexes and patches other than <paramref name="keep"/> (what's open: a patch, or an index) and its
+    /// index, but for the term lists that index keeps in their folders: of those, only the lists are kept. One still open
+    /// is left for the next time; so is one being built.
+    /// </summary>
     public static void RemoveOld(string dataFolder, string? keep)
     {
         var indexes = IndexRoot(dataFolder);
@@ -227,17 +234,33 @@ public static class AcoustIdFolder
         static string Full(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         var kept = keep is null ? null : Full(keep);
         var keptIndex = kept is not null && File.Exists(Path.Combine(kept, AcoustIdPatchManifest.FileName)) ? Path.GetDirectoryName(kept) : kept;
-        foreach (var folder in Directory.EnumerateDirectories(indexes))
+        var lists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (keptIndex is not null && ReadManifest(keptIndex) is { } manifest)
+            foreach (var segment in manifest.SegmentsOf(Path.GetFileName(keptIndex)))
+                try { lists.Add(Full(AcoustIdStore.SegmentFolder(keptIndex, segment))); }
+                catch (InvalidDataException) { return; }   // a manifest naming what it can't: delete nothing
+
+        // Deletes a folder but for the term lists it keeps, and those of the folders in it, and whatever's in use.
+        void Clear(string folder, bool inUse)
         {
-            if (Path.GetFileName(folder) == NextFolder) continue;
-            if (keptIndex is null || !Full(folder).Equals(keptIndex, StringComparison.OrdinalIgnoreCase))
+            var full = Full(folder);
+            bool keepAll = inUse || full.Equals(kept, StringComparison.OrdinalIgnoreCase) || Path.GetFileName(folder) is NextFolder or PatchNextFolder;
+            bool keepLists = lists.Contains(full);
+            if (!keepAll && !keepLists && !lists.Any(l => l.StartsWith(full + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
             {
                 TryDelete(folder);
-                continue;
+                return;
             }
-            foreach (var patch in Directory.EnumerateDirectories(folder))
-                if (Path.GetFileName(patch) != PatchNextFolder && !Full(patch).Equals(kept, StringComparison.OrdinalIgnoreCase)) TryDelete(patch);
+            if (!keepAll)
+                foreach (var file in Directory.EnumerateFiles(folder))
+                    if (!keepLists || Path.GetFileName(file) is not ("terms.bin" or "counts.bin" or "directory.bin"))
+                        try { File.Delete(file); }
+                        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+            foreach (var inner in Directory.EnumerateDirectories(folder)) Clear(inner, false);
         }
+        foreach (var folder in Directory.EnumerateDirectories(indexes))
+            if (Path.GetFileName(folder) != NextFolder)
+                Clear(folder, keptIndex is not null && Full(folder).Equals(keptIndex, StringComparison.OrdinalIgnoreCase));
     }
 
     static void TryDelete(string folder)

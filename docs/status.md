@@ -49,7 +49,7 @@ before there's any data, and `music-id status` says the same in words.
 
 | Field | |
 |---|---|
-| `stage` | what it's doing, for a program to test: `waiting` (nothing to build from yet, or about to start), `downloading` (a MusicBrainz export), `musicbrainz` (building MusicBrainz's data), `acoustid` (replaying AcoustID's days, and patching or building the index; or merging the patch into a new index) |
+| `stage` | what it's doing, for a program to test: `waiting` (nothing to build from yet, or about to start), `downloading` (a MusicBrainz export), `musicbrainz` (building MusicBrainz's data), `acoustid` (replaying AcoustID's days, and patching or building the index; or rolling the patch into a new index) |
 | `message` | the same in a sentence, for people |
 | `percent` | how far along it is, from 0 to 100, when that's known |
 

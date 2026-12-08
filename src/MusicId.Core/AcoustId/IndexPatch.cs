@@ -24,8 +24,12 @@ public sealed record AcoustIdPatchManifest(
     long Links,
     long Fingerprints)
 {
-    public const int CurrentFormat = 1;
+    /// <summary>2 adds what a roll-in needs (<c>sources.bin</c>, <c>replaced.bin</c>, <c>loose.bin</c>). A patch of
+    /// format 1 is still searched, but is made again before it's rolled in.</summary>
+    public const int CurrentFormat = 2;
     public const string FileName = "patch.json";
+
+    public static bool Readable(int format) => format is 1 or CurrentFormat;
 
     /// <summary>How many of the index's docs the patch adds, drops or moves.</summary>
     public long Changes => NewDocs + DeadDocs + MovedDocs;
@@ -51,10 +55,12 @@ public sealed record AcoustIdPatchManifest(
 /// <item><c>moved.bin</c>: the index's docs whose fingerprint is under another AcoustID now, and that one's track;</item>
 /// <item><c>remap.bin</c>: the index's tracks that the patch answers for now, and the patch's track that does;</item>
 /// <item><c>terms.bin</c>, <c>counts.bin</c>, <c>directory.bin</c>: the new docs' terms (<see cref="TermIndex"/>);</item>
+/// <item><c>sources.bin</c>, <c>replaced.bin</c>, <c>loose.bin</c>: for a roll-in, the links before combining of each
+/// track answered again, the index's tracks whose links those replace, and what's kept but not indexed;</item>
 /// <item><c>patch.json</c>: written last (<see cref="AcoustIdPatchManifest"/>).</item>
 /// </list>
-/// A patch always holds everything since its index was built, so each one replaces the last, and is folded into a new
-/// index from time to time (<see cref="IndexBuilder.Merge"/>).
+/// A patch always holds everything since its index was built, so each one replaces the last, and is rolled into a new
+/// index from time to time (<see cref="IndexRoll"/>), its term lists kept as they are.
 /// </summary>
 internal static class IndexPatch
 {
@@ -82,7 +88,7 @@ internal static class IndexPatch
         var docOf = ReadAll(Path.Combine(index, "update-docs.bin"));
         using var sources = new MappedArray<SourceLink>(Path.Combine(index, "update-links.bin"));
         using var loose = new MappedArray<int>(Path.Combine(index, "update-loose.bin"));
-        if (baseTracks.Length != manifest.Tracks || baseDocs.Length != manifest.Docs || loose.Length < 2 || loose.Length != 2 + loose[0] + loose[1])
+        if (baseTracks.Length != manifest.AllIndexTracks || baseDocs.Length != manifest.AllDocs || loose.Length < 2 || loose.Length != 2 + loose[0] + loose[1])
             throw new InvalidDataException("The AcoustID index's update tables don't match it.");
 
         var tracks = replay.Tracks;
@@ -136,11 +142,15 @@ internal static class IndexPatch
         var dead = new List<int>();
         var moved = new List<(int Doc, int Root)>();
         long newFingerprints = 0;
+        // Kept but not indexed now, as an index built in full would leave them (IndexTables.Compute): those looked at
+        // here are all there can be, since a fingerprint or link not touched keeps the track it had.
+        var stillLoose = new List<int>();
         foreach (var id in fingerprintIds)
         {
             if (id <= 0 || id >= fingerprints.Capacity) continue;
             ref var state = ref fingerprints[id];
             int now = state.Location != 0 ? Resolve(state.Track) : -1;
+            if (state.Location != 0 && now < 0) stillLoose.Add(id);
             int d = id < docOf.Length ? docOf[id] : -1;
             if (d >= 0)
             {
@@ -193,8 +203,12 @@ internal static class IndexPatch
         var patchIndex = new Dictionary<int, int>();
         var remap = new List<KeyValue>();
         long replacedLinks = 0;
-        var entries = new List<(ulong Hi, ulong Lo, int Count)>();
+        var entries = new List<(ulong Hi, ulong Lo, int Track, int Count)>();
         var combined = new List<IndexLink>();
+        // For a roll-in: the links of each track answered again, before combining, and the index's tracks whose links
+        // those replace.
+        var newSources = new List<SourceLink>();
+        var replaced = new List<int>();
         foreach (var r in roots.Order())
         {
             var bases = groups.GetValueOrDefault(r) ?? [];
@@ -202,36 +216,44 @@ internal static class IndexPatch
             foreach (var b in bases)
                 foreach (var source in SourcesOf(sources, b))
                     if (!touchedKeys.Contains((source.Track, source.Mbid.Hi, source.Mbid.Lo)))
-                        entries.Add((source.Mbid.Hi, source.Mbid.Lo, source.SubmissionCount));
+                        entries.Add((source.Mbid.Hi, source.Mbid.Lo, source.Track, source.SubmissionCount));
             if (linksByRoot.TryGetValue(r, out var changed))
                 foreach (var l in changed)
                 {
                     ref var link = ref links[l];
-                    entries.Add((link.Mbid.Hi, link.Mbid.Lo, link.SubmissionCount));
+                    entries.Add((link.Mbid.Hi, link.Mbid.Lo, link.Track, link.SubmissionCount));
                 }
-            entries.Sort((a, b) => a.Hi != b.Hi ? a.Hi.CompareTo(b.Hi) : a.Lo.CompareTo(b.Lo));
+            entries.Sort((a, b) => a.Hi != b.Hi ? a.Hi.CompareTo(b.Hi) : a.Lo != b.Lo ? a.Lo.CompareTo(b.Lo) : a.Track.CompareTo(b.Track));
             combined.Clear();
             for (int i = 0; i < entries.Count;)
             {
-                var (hi, lo, _) = entries[i];
+                var (hi, lo, _, _) = entries[i];
                 long sum = 0;
                 for (; i < entries.Count && entries[i].Hi == hi && entries[i].Lo == lo; i++) sum += entries[i].Count;
                 combined.Add(new IndexLink { Mbid = new(hi, lo), SubmissionCount = (int)Math.Min(sum, int.MaxValue) });
             }
 
             var gid = tracks[r].Gid;
-            if (bases.Count == 1 && baseTracks[bases[0]].Id == r && Same(baseTracks[bases[0]], gid, baseLinks, combined)) continue;
-            if (bases.Count == 0 && combined.Count == 0 && !targeted.Contains(r)) continue;
-
-            int unified = (int)(baseTrackCount + patchTracks.Count);
-            patchIndex[r] = unified;
-            patchTracks.Add(new IndexTrack { Gid = gid, Id = r, FirstLink = (uint)patchLinks.Count, LinkCount = combined.Count });
-            patchLinks.AddRange(combined);
-            foreach (var b in bases)
+            int answering;
+            if (bases.Count == 1 && baseTracks[bases[0]].Id == r && Same(baseTracks[bases[0]], gid, baseLinks, combined))
+                answering = bases[0];
+            else if (bases.Count == 0 && combined.Count == 0 && !targeted.Contains(r))
+                continue;
+            else
             {
-                remap.Add(new KeyValue { Key = b, Value = unified });
-                replacedLinks += baseTracks[b].LinkCount;
+                answering = (int)(baseTrackCount + patchTracks.Count);
+                patchIndex[r] = answering;
+                patchTracks.Add(new IndexTrack { Gid = gid, Id = r, FirstLink = (uint)patchLinks.Count, LinkCount = combined.Count });
+                patchLinks.AddRange(combined);
+                foreach (var b in bases)
+                {
+                    remap.Add(new KeyValue { Key = b, Value = answering });
+                    replacedLinks += baseTracks[b].LinkCount;
+                }
             }
+            replaced.AddRange(bases);
+            foreach (var (hi, lo, track, count) in entries)
+                newSources.Add(new SourceLink { IndexTrack = answering, Track = track, Mbid = new(hi, lo), SubmissionCount = count });
         }
 
         // A root without a track of the patch's is answered by its own index track.
@@ -270,6 +292,19 @@ internal static class IndexPatch
         TermIndex.Save(Path.Combine(output, "dead.bin"), dead.Distinct().ToArray().AsSpan());
         TermIndex.Save(Path.Combine(output, "moved.bin"), movedDocs.ToArray().AsSpan());
         TermIndex.Save(Path.Combine(output, "remap.bin"), remap.ToArray().AsSpan());
+
+        newSources.Sort((a, b) => a.IndexTrack != b.IndexTrack ? a.IndexTrack.CompareTo(b.IndexTrack)
+            : a.Mbid.Hi != b.Mbid.Hi ? a.Mbid.Hi.CompareTo(b.Mbid.Hi) : a.Mbid.Lo != b.Mbid.Lo ? a.Mbid.Lo.CompareTo(b.Mbid.Lo) : a.Track.CompareTo(b.Track));
+        replaced.Sort();
+        var looseLinks = linkIds.Where(l => links[l].Disabled == 0 && linkRoot[l] < 0).ToList();
+        var looseFile = new int[2 + stillLoose.Count + looseLinks.Count];
+        looseFile[0] = stillLoose.Count;
+        looseFile[1] = looseLinks.Count;
+        stillLoose.CopyTo(looseFile, 2);
+        looseLinks.CopyTo(looseFile, 2 + stillLoose.Count);
+        TermIndex.Save(Path.Combine(output, "sources.bin"), newSources.ToArray().AsSpan());
+        TermIndex.Save(Path.Combine(output, "replaced.bin"), replaced.Distinct().ToArray().AsSpan());
+        TermIndex.Save(Path.Combine(output, "loose.bin"), looseFile.AsSpan());
 
         var patch = new AcoustIdPatchManifest(AcoustIdPatchManifest.CurrentFormat, manifest.Codec, Path.GetFileName(Path.TrimEndingDirectorySeparator(index)),
             manifest.Through, through, DateTime.UtcNow,

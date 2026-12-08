@@ -35,7 +35,9 @@ public sealed class AcoustIdReplay : IDisposable
     readonly RecordFile<TrackState> tracks;
     readonly RecordFile<FingerprintState> fingerprints;
     readonly RecordFile<LinkState> links;
-    readonly Dictionary<(int Track, ulong Hi, ulong Lo), int> linkIndex = [];
+    /// <summary>Each link's place in links.bin, by its key: made when a day is first replayed, since only that needs
+    /// it, and a patch or roll-in that only reads the tables doesn't spend the time and memory.</summary>
+    Dictionary<(int Track, ulong Hi, ulong Lo), int>? linkIndex;
     readonly object[] stripes = Enumerable.Range(0, 1024).Select(_ => new object()).ToArray();
     readonly ArchiveWriter[] writers;
     int nextSegment;
@@ -62,11 +64,6 @@ public sealed class AcoustIdReplay : IDisposable
         tracks = new RecordFile<TrackState>(Path.Combine(stateFolder, "tracks.bin"));
         fingerprints = new RecordFile<FingerprintState>(Path.Combine(stateFolder, "fingerprints.bin"));
         links = new RecordFile<LinkState>(Path.Combine(stateFolder, "links.bin"));
-        for (int i = 0; i < linkCount; i++)
-        {
-            ref var link = ref links[i];
-            linkIndex[(link.Track, link.Mbid.Hi, link.Mbid.Lo)] = i;
-        }
 
         // Segments are never reopened: one left by a stopped replay may end in a part written after the last save.
         nextSegment = Archive.Segments(archiveFolder).DefaultIfEmpty(0).Max();
@@ -273,15 +270,26 @@ public sealed class AcoustIdReplay : IDisposable
             fingerprintsTouched.Add(row.FingerprintId);
         }, cancel);
 
+        if (linkIndex is null)
+        {
+            var built = new Dictionary<(int Track, ulong Hi, ulong Lo), int>((int)Math.Min(linkCount + (linkCount >> 4) + 1024, int.MaxValue));
+            for (int i = 0; i < linkCount; i++)
+            {
+                ref var link = ref links[i];
+                built[(link.Track, link.Mbid.Hi, link.Mbid.Lo)] = i;
+            }
+            linkIndex = built;
+        }
+        var keys = linkIndex;
         DailyFiles.ReadLines(day.File("track_mbid"), line =>
         {
             var row = TrackMbidRow.Parse(line.Span);
             var mbid = row.Mbid.ToGid();
-            if (!linkIndex.TryGetValue((row.TrackId, mbid.Hi, mbid.Lo), out var index))
+            if (!keys.TryGetValue((row.TrackId, mbid.Hi, mbid.Lo), out var index))
             {
                 index = (int)linkCount++;
                 links.EnsureCapacity(index);
-                linkIndex[(row.TrackId, mbid.Hi, mbid.Lo)] = index;
+                keys[(row.TrackId, mbid.Hi, mbid.Lo)] = index;
             }
             links[index] = new LinkState
             {
