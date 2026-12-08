@@ -169,7 +169,8 @@ recording and release objects:
   terms, those whose song is within 7 seconds of `duration`, each scored from 0 to 1 and kept when it scores above 0.4.
   Each AcoustID found, best first, gives the MusicBrainz recordings it links to, the most often submitted first; every
   result names its AcoustID. A recording comes once, from its best AcoustID. An AcoustID with no recording in
-  MusicBrainz (no link yet, or only disabled ones) still answers: its `acoustid` and score, with no `recording`.
+  MusicBrainz (no link yet, or only disabled ones) still answers: its `acoustid` and score, with no `recording`, and
+  the tags people sent with its fingerprints most often, unchecked, in `submitted`.
 - **A search** compares names as a person would: case, accents, punctuation and "the" don't count, and what's in
   brackets or after a dash ("(Remastered 2011)", "- Radio Edit") may be there or not. Each recording found is scored
   on its title, artist, album and length, over what was asked; results score 0.6 or more, best first, then the most

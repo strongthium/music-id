@@ -86,6 +86,18 @@ disabled, still answers: its `acoustid` and `score`, with no `recording` and no 
 files with that AcoustID, and AcoustID may link it later. Every fingerprint AcoustID has published is searched, whether
 or not its AcoustID has a recording.
 
+Such a result also has `submitted`, when people sent tags with the AcoustID's fingerprints: the tags sent most often,
+as their own files had them. Nobody checks them, so treat them as a hint, not as MusicBrainz's data:
+
+```json
+{ "score": 0.93, "by": "fingerprint", "acoustid": "aaaaaaaa-0000-4000-8000-000000000001", "releases": [],
+  "submitted": { "title": "Song One", "artist": "Ada Band", "album": "First Album", "track": 3, "year": 1997, "submissions": 4 } }
+```
+
+(Made-up data.) `title`, `artist`, `album`, `album_artist`, `track`, `disc` and `year` are there when they were sent;
+`submissions` is how many submissions sent these tags for the AcoustID (or the AcoustIDs merged into it). They're
+AcoustID's data, under `licenses.acoustid`.
+
 Because only the 20 best candidates are compared, as AcoustID does, a fingerprint shared by a great many AcoustIDs can
 find fewer than a search through every one would; the best answer is the same.
 

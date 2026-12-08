@@ -222,8 +222,18 @@ sample: 6,627 new links, 429 updated, 558 disabled. 4,406 rows are about tracks 
 A link counts unless `disabled` is true. A later row for the same key replaces the earlier one.
 
 `meta` and `track_meta`: tags submitted with fingerprints (track, artist, album, album artist, track and disc number,
-year), with no link to MusicBrainz. music-id uses them only for an AcoustID that has no MusicBrainz recording, about
-half of all fingerprints, and marks what comes from them as less certain: nobody checks these tags.
+year), with no link to MusicBrainz. AcoustID keeps each set of tags once (`meta`, by id), and `track_meta` counts how
+often it was sent for each AcoustID; a later row for the same pair has a higher count. music-id answers with them
+(`submitted`) only for an AcoustID with no MusicBrainz recording, about half of all fingerprints: nobody checks these
+tags.
+
+The replay keeps the text of every `meta` row in `acoustid/tags/` (blocks of about 64 KB, Brotli-compressed, found
+by a location in `state/meta-locations.bin`), and for each AcoustID track only its best set in
+`state/track-tags.bin`: the one with the highest count, the older on a tie. That rule doesn't depend on the order rows
+come in, so a replay made by an older music-id reads the tags of the days it already replayed afterwards, from the
+first day, and the index takes them all then. An AcoustID answers with the best set of the tracks merged into it (the
+highest count of any one of them, not a sum). Each index keeps, in `tags.bin`, where its AcoustIDs' tags are; patches
+and roll-ins carry them.
 
 `track_puid`: old MusicDNS PUIDs. Not used.
 

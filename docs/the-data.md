@@ -121,6 +121,7 @@ musicbrainz/next/                  a build being made
 acoustid/state/                    every AcoustID, fingerprint and link, as replayed so far
 acoustid/state/changes/            what each batch of days touched, until an index holds it
 acoustid/archive/                  every fingerprint, condensed to about 14 bits a value
+acoustid/tags/                     the tags people sent with fingerprints, compressed
 acoustid/index/current             which index is in use
 acoustid/index/2026-12-19/         an index, named after its last day
 acoustid/index/2026-12-19/patch    which patch of it is in use
