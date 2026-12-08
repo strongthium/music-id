@@ -211,11 +211,12 @@ public record struct FingerprintRow(int Id, int Count, int Length, uint Created)
 
 /// <summary>A row of <c>meta</c>: the tags sent with a fingerprint. AcoustID keeps each set of tags once, and
 /// <c>track_meta</c> says which AcoustIDs it was sent for, and how often.</summary>
-public record struct MetaRow(int Id, SubmittedTags Tags)
+public record struct MetaRow(int Id, SubmittedTags Tags, uint Created)
 {
     public static MetaRow Parse(ReadOnlySpan<byte> line)
     {
         int id = 0, track = 0, disc = 0, year = 0;
+        uint created = 0;
         string? title = null, artist = null, album = null, albumArtist = null;
         var reader = new Utf8JsonReader(line);
         reader.Read();
@@ -231,9 +232,10 @@ public record struct MetaRow(int Id, SubmittedTags Tags)
             else if (name.SequenceEqual("track_no"u8)) track = Number(ref reader);
             else if (name.SequenceEqual("disc_no"u8)) disc = Number(ref reader);
             else if (name.SequenceEqual("year"u8)) year = Number(ref reader);
+            else if (name.SequenceEqual("created"u8)) created = DailyFiles.Seconds(reader.ValueSpan);
             else reader.Skip();
         }
-        return new MetaRow(id, new SubmittedTags(title, artist, album, albumArtist, track, disc, year));
+        return new MetaRow(id, new SubmittedTags(title, artist, album, albumArtist, track, disc, year), created);
     }
 
     static string? Text(ref Utf8JsonReader reader) =>
@@ -245,7 +247,7 @@ public record struct MetaRow(int Id, SubmittedTags Tags)
 }
 
 /// <summary>A row of <c>track_meta</c>: how many submissions gave a set of tags for an AcoustID.</summary>
-public record struct TrackMetaRow(int TrackId, int MetaId, int SubmissionCount)
+public record struct TrackMetaRow(int TrackId, int MetaId, int SubmissionCount, uint Created)
 {
     public static TrackMetaRow Parse(ReadOnlySpan<byte> line)
     {
@@ -259,6 +261,7 @@ public record struct TrackMetaRow(int TrackId, int MetaId, int SubmissionCount)
             if (name.SequenceEqual("track_id"u8)) row.TrackId = reader.GetInt32();
             else if (name.SequenceEqual("meta_id"u8)) row.MetaId = reader.GetInt32();
             else if (name.SequenceEqual("submission_count"u8)) row.SubmissionCount = reader.GetInt32();
+            else if (name.SequenceEqual("created"u8)) row.Created = DailyFiles.Seconds(reader.ValueSpan);
             else reader.Skip();
         }
         return row;

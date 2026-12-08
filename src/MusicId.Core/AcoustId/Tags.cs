@@ -31,6 +31,17 @@ public struct TrackTags
         meta == Meta ? count > Count : count > Count || (count == Count && (Meta == 0 || meta < Meta));
 }
 
+/// <summary>A <c>track_meta</c> row as the replay keeps every one, in the order they came (<c>state/track-meta.bin</c>):
+/// a later row for the same pair only raises its count.</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
+public struct TrackMetaRecord
+{
+    public int Track;
+    public int Meta;
+    public int Count;
+    public uint Created;
+}
+
 /// <summary>An index track's tags: where they are in the tag archive (0 for none), and how often they were given.</summary>
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
 public struct TagRef
@@ -47,6 +58,9 @@ public struct TagRef
 public static class TagArchive
 {
     public const int BlockBytes = 64 << 10;
+
+    /// <summary>In a block's length: its rows end with the row's creation time. Blocks of music-id 1.0.0.3 don't.</summary>
+    public const int WithCreated = 1 << 30;
     public const long SegmentLimit = 1L << 31;
 
     public static ulong Location(int segment, long offset, int index) => ((ulong)segment << 48) | ((ulong)offset << 16) | (uint)index;
@@ -64,7 +78,7 @@ public static class TagArchive
                 .Where(n => n > 0).Order()
             : [];
 
-    internal static void Encode(ArrayBufferWriter<byte> into, in SubmittedTags tags)
+    internal static void Encode(ArrayBufferWriter<byte> into, in SubmittedTags tags, uint created)
     {
         foreach (var text in (ReadOnlySpan<string?>)[tags.Title, tags.Artist, tags.Album, tags.AlbumArtist])
         {
@@ -75,6 +89,7 @@ public static class TagArchive
         Varint(into, (uint)Math.Max(0, tags.Track));
         Varint(into, (uint)Math.Max(0, tags.Disc));
         Varint(into, (uint)Math.Max(0, tags.Year));
+        Varint(into, created);
     }
 
     static void Varint(ArrayBufferWriter<byte> into, uint value)
@@ -86,10 +101,10 @@ public static class TagArchive
         into.Advance(n);
     }
 
-    internal static SubmittedTags Decode(ReadOnlySpan<byte> block, int index)
+    internal static SubmittedTags Decode(ReadOnlySpan<byte> block, int index, bool withCreated, out uint created)
     {
         int at = 0;
-        for (int i = 0; i < index; i++) Skip(block, ref at);
+        for (int i = 0; i < index; i++) Skip(block, ref at, withCreated);
         var texts = new string?[4];
         for (int i = 0; i < 4; i++)
         {
@@ -98,17 +113,18 @@ public static class TagArchive
             at += Math.Max(0, length - 1);
         }
         int track = (int)Read(block, ref at), disc = (int)Read(block, ref at), year = (int)Read(block, ref at);
+        created = withCreated ? Read(block, ref at) : 0;
         return new SubmittedTags(texts[0], texts[1], texts[2], texts[3], track, disc, year);
     }
 
-    static void Skip(ReadOnlySpan<byte> block, ref int at)
+    static void Skip(ReadOnlySpan<byte> block, ref int at, bool withCreated)
     {
         for (int i = 0; i < 4; i++)
         {
             int length = (int)Read(block, ref at);
             at += Math.Max(0, length - 1);
         }
-        for (int i = 0; i < 3; i++) Read(block, ref at);
+        for (int i = withCreated ? 0 : 1; i < 4; i++) Read(block, ref at);
     }
 
     static uint Read(ReadOnlySpan<byte> block, ref int at)
@@ -144,9 +160,9 @@ internal sealed class TagArchiveWriter(string folder, int savedSegment, long sav
 
     public long Length => file?.Length ?? length;
 
-    public void Add(int meta, SubmittedTags tags)
+    public void Add(int meta, SubmittedTags tags, uint created)
     {
-        TagArchive.Encode(block, tags);
+        TagArchive.Encode(block, tags, created);
         ids.Add(meta);
         if (block.WrittenCount >= TagArchive.BlockBytes || ids.Count == ushort.MaxValue) Flush();
     }
@@ -174,9 +190,9 @@ internal sealed class TagArchiveWriter(string folder, int savedSegment, long sav
         }
         var raw = block.WrittenSpan;
         if (compressed.Length < BrotliEncoder.GetMaxCompressedLength(raw.Length) + 8) compressed = new byte[BrotliEncoder.GetMaxCompressedLength(raw.Length) + 8];
-        if (!BrotliEncoder.TryCompress(raw, compressed.AsSpan(8), out int size, quality: 9, window: 22))
+        if (!BrotliEncoder.TryCompress(raw, compressed.AsSpan(8), out int size, quality: 5, window: 22))
             throw new InvalidDataException("A block of submitted tags couldn't be compressed.");
-        BinaryPrimitives.WriteInt32LittleEndian(compressed, raw.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(compressed, raw.Length | TagArchive.WithCreated);
         BinaryPrimitives.WriteInt32LittleEndian(compressed.AsSpan(4), size);
         long offset = file.Position;
         file.Write(compressed, 0, size + 8);
@@ -199,7 +215,10 @@ public sealed class TagArchiveReader(string folder) : IDisposable
     readonly Dictionary<int, SafeFileHandle> files = [];
     readonly Lock gate = new();
 
-    public SubmittedTags? Read(ulong location)
+    public SubmittedTags? Read(ulong location) => ReadRow(location)?.Tags;
+
+    /// <summary>A row with its creation time (0 when its block has none).</summary>
+    public (SubmittedTags Tags, uint Created)? ReadRow(ulong location)
     {
         if (location == 0) return null;
         var (segment, offset, index) = TagArchive.Split(location);
@@ -214,6 +233,8 @@ public sealed class TagArchiveReader(string folder) : IDisposable
         Span<byte> header = stackalloc byte[8];
         if (RandomAccess.Read(handle, header, offset) != 8) throw new InvalidDataException("The submitted tags' archive is cut short.");
         int rawLength = BinaryPrimitives.ReadInt32LittleEndian(header), size = BinaryPrimitives.ReadInt32LittleEndian(header[4..]);
+        bool withCreated = (rawLength & TagArchive.WithCreated) != 0;
+        rawLength &= ~TagArchive.WithCreated;
         if (rawLength is < 0 or > 1 << 24 || size is < 0 or > 1 << 24) throw new InvalidDataException("A block of submitted tags is damaged.");
         var compressed = ArrayPool<byte>.Shared.Rent(size);
         var raw = ArrayPool<byte>.Shared.Rent(rawLength);
@@ -222,7 +243,8 @@ public sealed class TagArchiveReader(string folder) : IDisposable
             if (RandomAccess.Read(handle, compressed.AsSpan(0, size), offset + 8) != size) throw new InvalidDataException("The submitted tags' archive is cut short.");
             if (!BrotliDecoder.TryDecompress(compressed.AsSpan(0, size), raw.AsSpan(0, rawLength), out int written) || written != rawLength)
                 throw new InvalidDataException("A block of submitted tags is damaged.");
-            return TagArchive.Decode(raw.AsSpan(0, rawLength), index);
+            var tags = TagArchive.Decode(raw.AsSpan(0, rawLength), index, withCreated, out var created);
+            return (tags, created);
         }
         finally
         {

@@ -8,7 +8,7 @@ namespace Strongthium.MusicId.AcoustId;
 /// <see cref="TagsCaughtUp"/> how far the days before it have had theirs read since; <see cref="TagSegment"/> and
 /// <see cref="TagLength"/> are where the tag archive ended at the save.</summary>
 public sealed record ReplayProgress(int Format, string Codec, DateOnly? Through, long Links,
-    DateOnly? TagsFrom = null, DateOnly? TagsCaughtUp = null, int TagSegment = 0, long TagLength = 0)
+    DateOnly? TagsFrom = null, DateOnly? TagsCaughtUp = null, int TagSegment = 0, long TagLength = 0, long TagRows = 0)
 {
     public const int CurrentFormat = 1;
 
@@ -27,6 +27,7 @@ public sealed record ReplayStep(DateOnly Day, double Fraction, string Message);
 /// <item><c>archive/</c>: every fingerprint's values, encoded and checked (<see cref="Archive"/>);</item>
 /// <item><c>tags/</c>, <c>state/meta-locations.bin</c> and <c>track-tags.bin</c>: the tags sent with fingerprints
 /// (<see cref="TagArchive"/>), where each is, and each AcoustID's most submitted tags (<see cref="TrackTags"/>);</item>
+/// <item><c>state/track-meta.bin</c>: every <c>track_meta</c> row, as it came (<see cref="TrackMetaRecord"/>);</item>
 /// <item><c>state/changes/</c>: the ids each batch of days touched (<see cref="AcoustIdChanges"/>), so the index can be brought
 /// up to date from them.</item>
 /// </list>
@@ -47,6 +48,7 @@ public sealed class AcoustIdReplay : IDisposable
     readonly RecordFile<TrackTags> trackTags;
     readonly RecordFile<ulong> metaLocations;
     readonly TagArchiveWriter tagWriter;
+    readonly FileStream tagRows;
     readonly string tagFolder;
     DateOnly? tagsFrom, tagsCaughtUp;
     /// <summary>Each link's place in links.bin, by its key: made when a day is first replayed, since only that needs
@@ -83,6 +85,12 @@ public sealed class AcoustIdReplay : IDisposable
         trackTags = new RecordFile<TrackTags>(Path.Combine(stateFolder, "track-tags.bin"));
         metaLocations = new RecordFile<ulong>(Path.Combine(stateFolder, "meta-locations.bin"));
         tagFolder = Path.Combine(folder, "tags");
+        // Rows written after the last save are dropped: the days they came from are replayed again.
+        tagRows = new FileStream(Path.Combine(stateFolder, "track-meta.bin"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, 1 << 16);
+        long keep = (saved?.TagRows ?? 0) * System.Runtime.CompilerServices.Unsafe.SizeOf<TrackMetaRecord>();
+        if (tagRows.Length < keep) throw new InvalidDataException("The AcoustID tables' track_meta rows are cut short.");
+        tagRows.SetLength(keep);
+        tagRows.Position = keep;
         tagWriter = new TagArchiveWriter(tagFolder, saved?.TagSegment ?? 0, saved?.TagLength ?? 0, (meta, location) =>
         {
             metaLocations.EnsureCapacity(meta);
@@ -284,9 +292,18 @@ public sealed class AcoustIdReplay : IDisposable
         if (from <= DailyFiles.FirstDay || tagsCaughtUp >= from.AddDays(-1)) return 0;
         var days = DailyFiles.Find(downloads, tagsCaughtUp ?? DailyFiles.FirstDay.AddDays(-1), from.AddDays(-1));
         long total = days.Sum(day => TagBytes(day)), done = 0;
+        // Days are read and parsed several at a time, ahead, and applied in order.
+        var parsed = new Queue<Task<(List<MetaRow>, List<TrackMetaRow>)>>();
+        int next = 0;
         for (int i = 0; i < days.Count; i++)
         {
-            ApplyTags(days[i], null, cancel);
+            while (next < days.Count && parsed.Count < Math.Max(2, Environment.ProcessorCount / 2))
+            {
+                var day = days[next++];
+                parsed.Enqueue(Task.Run(() => ParseTags(day, cancel), cancel));
+            }
+            var (metas, rows) = parsed.Dequeue().GetAwaiter().GetResult();
+            ApplyTags(metas, rows, null);
             done += TagBytes(days[i]);
             progress?.Report(new ReplayStep(days[i].Day, total == 0 ? 1 : (double)done / total,
                 string.Create(CultureInfo.InvariantCulture, $"Reading the tags of the days replayed before: {days[i].Day:yyyy-MM-dd} ({100.0 * done / Math.Max(1, total):0.0}% of {total / 1e9:0.#} GB)")));
@@ -305,32 +322,41 @@ public sealed class AcoustIdReplay : IDisposable
     /// <summary>Whether every day replayed has had its tags read.</summary>
     public bool TagsComplete => new ReplayProgress(1, "", through, 0, tagsFrom, tagsCaughtUp).TagsComplete;
 
-    /// <summary>A day's tags: each <c>meta</c> row into the archive, then each <c>track_meta</c> row into its AcoustID's
-    /// best, which <paramref name="touched"/> gets when it changes. A day without them is skipped.</summary>
-    void ApplyTags(AcoustIdDay day, List<int>? touched, CancellationToken cancel)
+    /// <summary>A day's <c>meta</c> and <c>track_meta</c> rows; none for a day without them.</summary>
+    static (List<MetaRow> Metas, List<TrackMetaRow> Rows) ParseTags(AcoustIdDay day, CancellationToken cancel)
     {
+        List<MetaRow> metas = [];
+        List<TrackMetaRow> rows = [];
         if (File.Exists(day.File("meta")))
-            DailyFiles.ReadLines(day.File("meta"), line =>
-            {
-                var row = MetaRow.Parse(line.Span);
-                if (row.Id > 0) tagWriter.Add(row.Id, row.Tags);
-            }, cancel);
+            DailyFiles.ReadLines(day.File("meta"), line => metas.Add(MetaRow.Parse(line.Span)), cancel);
         if (File.Exists(day.File("track_meta")))
-            DailyFiles.ReadLines(day.File("track_meta"), line =>
-            {
-                var row = TrackMetaRow.Parse(line.Span);
-                if (row.TrackId <= 0 || row.MetaId <= 0) return;
-                trackTags.EnsureCapacity(row.TrackId);
-                ref var best = ref trackTags[row.TrackId];
-                if (!best.BeatenBy(row.MetaId, row.SubmissionCount)) return;
-                best = new TrackTags { Meta = row.MetaId, Count = row.SubmissionCount };
-                touched?.Add(row.TrackId);
-            }, cancel);
+            DailyFiles.ReadLines(day.File("track_meta"), line => rows.Add(TrackMetaRow.Parse(line.Span)), cancel);
+        return (metas, rows);
+    }
+
+    /// <summary>A day's tags: each <c>meta</c> row into the archive, then each <c>track_meta</c> row into the rows kept and
+    /// its AcoustID's best, which <paramref name="touched"/> gets when it changes.</summary>
+    void ApplyTags(List<MetaRow> metas, List<TrackMetaRow> rows, List<int>? touched)
+    {
+        foreach (var row in metas)
+            if (row.Id > 0) tagWriter.Add(row.Id, row.Tags, row.Created);
+        foreach (var row in rows)
+        {
+            if (row.TrackId <= 0 || row.MetaId <= 0) continue;
+            var record = new TrackMetaRecord { Track = row.TrackId, Meta = row.MetaId, Count = row.SubmissionCount, Created = row.Created };
+            tagRows.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(new ReadOnlySpan<TrackMetaRecord>(ref record)));
+            trackTags.EnsureCapacity(row.TrackId);
+            ref var best = ref trackTags[row.TrackId];
+            if (!best.BeatenBy(row.MetaId, row.SubmissionCount)) continue;
+            best = new TrackTags { Meta = row.MetaId, Count = row.SubmissionCount };
+            touched?.Add(row.TrackId);
+        }
     }
 
     void ApplySmallTables(AcoustIdDay day, List<int> tracksTouched, List<int> fingerprintsTouched, List<int> linksTouched, CancellationToken cancel)
     {
-        ApplyTags(day, tracksTouched, cancel);
+        var (metas, rows) = ParseTags(day, cancel);
+        ApplyTags(metas, rows, tracksTouched);
         DailyFiles.ReadLines(day.File("track"), line =>
         {
             var row = TrackRow.Parse(line.Span);
@@ -394,10 +420,11 @@ public sealed class AcoustIdReplay : IDisposable
         links.Flush();
         trackTags.Flush();
         metaLocations.Flush();
+        tagRows.Flush(flushToDisk: true);
         through = day;
         var path = ProgressPath(folder);
         File.WriteAllText(path + ".new", JsonSerializer.Serialize(new ReplayProgress(ReplayProgress.CurrentFormat, codec.Id, day, linkCount,
-            tagsFrom, tagsCaughtUp, tagWriter.Segment, tagWriter.Length), Json.Options));
+            tagsFrom, tagsCaughtUp, tagWriter.Segment, tagWriter.Length, tagRows.Length / System.Runtime.CompilerServices.Unsafe.SizeOf<TrackMetaRecord>()), Json.Options));
         File.Move(path + ".new", path, overwrite: true);
     }
 
@@ -409,6 +436,7 @@ public sealed class AcoustIdReplay : IDisposable
     internal RecordFile<TrackTags> TrackTagTable => trackTags;
     internal RecordFile<ulong> MetaLocations => metaLocations;
     internal string TagFolder => tagFolder;
+    internal string TagRowsPath => tagRows.Name;
     internal string ArchiveFolder => archiveFolder;
     internal FingerprintCodec Codec => codec;
 
@@ -416,6 +444,7 @@ public sealed class AcoustIdReplay : IDisposable
     {
         foreach (var writer in writers) writer.Dispose();
         tagWriter.Dispose();
+        tagRows.Dispose();
         tracks.Dispose();
         fingerprints.Dispose();
         links.Dispose();
