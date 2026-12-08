@@ -190,6 +190,7 @@ the run it's given to, and the first start writes the file.
 |---|---|---|
 | `--data <folder>` | the data folder, with `music-id.json` | `%ProgramData%\music-id` on Windows; on Linux `/var/lib/music-id` as root, `~/.local/share/music-id` otherwise |
 | `--downloads <folder>` | the downloaded data sets, laid out as music-id-fetch lays them out, so its folder can be used; `default` goes back to the data folder's own | `downloads` in the data folder |
+| `--acoustid-from <from>` | the AcoustID data published by another copy with `music-id publish`, from an address or a folder, instead of AcoustID's daily files; `none` goes back to those | none |
 | `--listen <address>` | where it answers: `127.0.0.1:7845`, `[::1]:7845`, `localhost:7845`, or `*:7845` for every address | `127.0.0.1:7845` |
 | `--key <key>` | an API key, 16 characters or more; every request then sends it in the `X-Api-Key` header | none |
 | `--refresh-days <days>` | when to look for MusicBrainz's new export: `wed,sat`, other days, `daily` or `never` (AcoustID: every day) | `wed,sat` |
@@ -208,9 +209,10 @@ The data is kept up to date while the server runs; every half hour it looks for 
   downloads: a folder given with `--downloads` is music-id-fetch's to keep up to date, and is only read.
 - **AcoustID:** for now, the AcoustID days in the downloads folder are replayed as they arrive, and the index is patched
   with them: only what those days changed is looked at, so a day takes seconds, not the hour a whole index takes, and
-  lookups answer exactly as from a whole index. Every two weeks or so the patch is rolled into the index, in about half a minute, in the
-  background. music-id will take AcoustID's data already in its own condensed form, when that's published; the API
-  won't change for it.
+  lookups answer exactly as from a whole index. Every two weeks or so the patch is rolled into the index, in about half
+  a minute, in the background. With `--acoustid-from`, it takes the AcoustID data in music-id's own form instead,
+  published by another copy with `music-id publish`: a base to start from, then a small file a day, about 38% of
+  AcoustID's own (see [Publishing the AcoustID data](docs/the-data.md#publishing-the-acoustid-data)).
 - Each new build is made beside the data in use and switched to once it's finished. A download or build that fails
   leaves the data in use as it was, and `last_refresh` in `GET /v1/status` says what happened.
 
@@ -325,7 +327,8 @@ What's in the files, and how they're laid out, is written down in [docs/data-not
 
 The songs and names music-id is asked about stay on your machine: it sends them nowhere, and keeps no record of them.
 Its only requests are for the data, to MusicBrainz (`data.metabrainz.org`) on the refresh days, unless music-id-fetch
-keeps its downloads, and for its own newer version, to GitHub, once a day. music-id-fetch asks MusicBrainz and AcoustID
+keeps its downloads, for its own newer version, to GitHub, once a day, and, with `--acoustid-from` an address, for the
+AcoustID data published there, once a day. music-id-fetch asks MusicBrainz and AcoustID
 (`data.acoustid.org`) for their files. Each says what it is in its `User-Agent`, and nothing about you is sent. See
 [Your data, and what's sent where](docs/your-data.md).
 

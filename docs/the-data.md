@@ -28,9 +28,9 @@ acoustid/2026/2026-12/2026-12-05-fingerprint-update.jsonl.gz, …
 - **MusicBrainz:** the newest export there with `mbdump.tar.bz2`. With `mbdump-derived.tar.bz2` too, the answers have
   genres; with `mbdump-cover-art-archive.tar.bz2`, each release says whether it has a front cover. Without them, they
   don't.
-- **AcoustID:** the days there, in order, from the first. For now music-id replays AcoustID's own daily files, which is
-  why the downloads are so big; it will take AcoustID's data already in its own condensed form, when that's published,
-  and the API won't change for it.
+- **AcoustID:** the days there, in order, from the first: AcoustID's own daily files, which is why the downloads are so
+  big. Or, with `--acoustid-from`, the AcoustID data in music-id's own form, published by another copy with
+  `music-id publish`: see [Publishing the AcoustID data](#publishing-the-acoustid-data).
 
 The quickest way to fill the folder is music-id-fetch. A folder given with `--downloads` is only ever read: keeping it up
 to date is music-id-fetch's job.
@@ -87,6 +87,30 @@ ever written again by a full build.
 An index built by music-id 1.0.0.0 gets the small tables a patch needs the first time new days come (about 1.6 GB, in
 42 seconds with the tables on an SSD). A patch can't follow AcoustID undoing a merge; then the index is built in
 full, as before.
+
+### Publishing the AcoustID data
+
+A copy that replays AcoustID's own days can publish the data for other copies to start from, so they don't download
+AcoustID's 423 GB of daily files or replay them:
+
+```
+music-id publish D:\published
+music-id publish D:\published --base
+```
+
+It writes `acoustid/` into the folder: a base (the replay's tables, every fingerprint, the submitted tags, and the
+index, rolled in so it's as of the same day), then each day replayed since as one file in music-id's own form, about
+38% of the size of AcoustID's own files for the day. `manifest.json` lists every file with its size and SHA-256, and
+`NOTICE.txt` the credit AcoustID's license asks for. The first time, or with `--base`, it writes a new base; after that,
+only the days since the last time. It needs music-id stopped on that data folder, and AcoustID's days still in the
+downloads. Putting the folder somewhere to download from is up to you: it's files and nothing else.
+
+Another copy, given `--acoustid-from https://example.org/music-id/` (where the folder is), or the folder itself,
+downloads the base the first time, checks every file against its SHA-256, puts it in place, then replays each published
+day as it would AcoustID's own, and patches its index the same way. It answers exactly as the copy that published.
+
+The data stays under AcoustID's license, CC BY-SA 3.0 (the links to MusicBrainz under CC0): it can be shared, also
+commercially, with the credit, under the same license, and without anything that stops people from downloading it.
 
 ## How big and how long
 

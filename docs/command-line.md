@@ -92,6 +92,21 @@ With none running, it does the refresh itself, with its log on the console, and 
 newer MusicBrainz export only into the data folder's own downloads, never into a folder given with `--downloads`. When
 nothing was newer it says what the data is (`The data is up to date: MusicBrainz export …, AcoustID through …`).
 
+## publish
+
+```
+music-id publish <folder> [--base] [settings]
+```
+
+Writes the AcoustID data in music-id's own form into `<folder>/acoustid/`, for other copies to start from with
+`--acoustid-from`: a base the first time, or with `--base`, then each day replayed since the last time. music-id has to
+be stopped on that data folder, so the data stays still, and AcoustID's daily files for those days have to be in the
+downloads. See [Publishing the AcoustID data](the-data.md#publishing-the-acoustid-data).
+
+```
+Published into D:\published: the base through 2026-12-05 (191.2 GB), and 3 days after it.
+```
+
 ## What it returns
 
 | Code | |

@@ -27,6 +27,7 @@ These are the only requests music-id and music-id-fetch make. Each says what it 
 | To | When | What for |
 |---|---|---|
 | `data.metabrainz.org` | music-id: on the refresh days, when it keeps its own downloads. music-id-fetch: each time it's started | MusicBrainz's latest export: its name, its `SHA256SUMS`, and its files |
+| the address given with `--acoustid-from` | music-id, with that setting: on each refresh, at least once a day | the published AcoustID data's `manifest.json`, its base the first time, and each new day |
 | `data.acoustid.org` | music-id-fetch, each time it's started | AcoustID's lists of files, and the files |
 | `api.github.com`, `github.com` | music-id: a minute after it starts, then once a day. Both programs: `about`, `update`, and the window's **About** | the latest release, and with `update` or `--auto-update`, its zip and `SHA256SUMS` |
 
