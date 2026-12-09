@@ -141,11 +141,14 @@ public sealed class SettingsTests
     }
 
     [Fact]
-    public void The_AcoustID_data_comes_from_a_published_set_only_when_one_is_given()
+    public void The_AcoustID_data_comes_from_Strongthiums_published_set_unless_another_is_given()
     {
         using var folder = new WorkFolder();
         var settings = Settings.Load(folder.Path);
-        Assert.Null(settings.AcoustIdFrom);
+        Assert.Equal(Settings.DefaultAcoustIdFrom, settings.AcoustIdFrom);
+        Assert.Null(settings.Problem());
+        settings.Save();
+        Assert.Equal(Settings.DefaultAcoustIdFrom, Settings.Load(folder.Path).AcoustIdFrom);
 
         string[] args = ["--acoustid-from", "https://data.example/music-id/"];
         var switches = new SettingsSwitches();
@@ -165,6 +168,20 @@ public sealed class SettingsTests
 
         new SettingsSwitches { AcoustIdFrom = "none" }.ApplyTo(settings);
         settings.Save();
+        Assert.Contains("\"acoustid-from\": \"none\"", File.ReadAllText(settings.FilePath));
+        Assert.Null(Settings.Load(folder.Path).AcoustIdFrom);
+
+        new SettingsSwitches { AcoustIdFrom = "default" }.ApplyTo(settings);
+        Assert.Equal(Settings.DefaultAcoustIdFrom, settings.AcoustIdFrom);
+    }
+
+    [Theory]
+    [InlineData("""{ "acoustid-from": "" }""")]
+    [InlineData("""{ "listen": "127.0.0.1:7845" }""")]
+    public void A_file_written_before_the_default_keeps_replaying_the_daily_files(string json)
+    {
+        using var folder = new WorkFolder();
+        File.WriteAllText(Path.Combine(folder.Path, "music-id.json"), json);
         Assert.Null(Settings.Load(folder.Path).AcoustIdFrom);
     }
 

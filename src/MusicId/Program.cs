@@ -46,9 +46,11 @@ const string Usage = """
                               *:7845 for every address. Anything but this computer needs a key
       --key <key>             an API key of 16 characters or more, which every request then sends in the
                               X-Api-Key header. --key none takes it away
-      --acoustid-from <from>  take the AcoustID data published with music-id publish, from an address like
-                              https://example.org/music-id/ or a folder, instead of AcoustID's daily files.
-                              --acoustid-from none goes back to those
+      --acoustid-from <from>  where to take the AcoustID data published with music-id publish from: an address
+                              like https://example.org/music-id/, or a folder (default: Strongthium's, at
+                              https://strongthium-music-id.s3.bhs.io.cloud.ovh.net/). --acoustid-from none
+                              replays AcoustID's own daily files from the downloads instead, and
+                              --acoustid-from default goes back to Strongthium's
       --refresh-days <days>   when to look for MusicBrainz's new export: wed,sat (the default), other days,
                               daily or never. AcoustID's new data is looked for daily
       --auto-update [on|off]  install new versions by itself (default: off, and they're reported in the status)
@@ -287,6 +289,12 @@ int SettingsCommand()
     Console.WriteLine($"Data folder    {found.DataFolder}");
     Console.WriteLine($"Settings file  {found.FilePath}{(File.Exists(found.FilePath) ? "" : " (not written yet: these are the defaults)")}");
     Console.WriteLine($"Downloads      {found.DownloadsFolder}{(found.Downloads is null ? " (the default)" : "")}");
+    Console.WriteLine($"AcoustID from  {found.AcoustIdFrom switch
+    {
+        null => "AcoustID's own daily files in the downloads",
+        Settings.DefaultAcoustIdFrom => $"{Settings.DefaultAcoustIdFrom} (Strongthium's, the default)",
+        var from => from,
+    }}");
     Console.WriteLine($"Listen         {found.Listen}");
     Console.WriteLine($"API key        {(found.Key is null ? "none" : "set")}");
     Console.WriteLine($"Refresh days   {Settings.DaysText(found.RefreshDays)} (MusicBrainz; AcoustID daily)");

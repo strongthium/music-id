@@ -115,7 +115,30 @@ public sealed partial class CatalogReader(HttpClient http, Endpoints endpoints, 
         return files;
     }
 
-    /// <summary>A month's <c>index.json</c>: <c>[{"name": "...", "size": 123}, ...]</c>. Folders have no size, and are
+    /// <summary>AcoustID's own files for the days from <paramref name="from"/> to <paramref name="until"/>, of the tables
+    /// music-id replays, in order. Only those days' months are asked for, and their lists aren't kept: this is for a copy
+    /// that takes the published data and needs only the last few days of AcoustID's own.</summary>
+    public async Task<List<RemoteFile>> AcoustIdFilesAsync(DateOnly from, DateOnly until, CancellationToken cancel)
+    {
+        var order = DataSets.DefaultAcoustId.ToList();
+        var files = new List<RemoteFile>();
+        for (var month = new DateOnly(from.Year, from.Month, 1); month <= until; month = month.AddMonths(1))
+        {
+            var folder = $"{month:yyyy}/{month:yyyy-MM}";
+            if (await GetStringOrNullAsync(new Uri(endpoints.AcoustId, folder + "/" + IndexFile), cancel) is not { } json) continue;
+            foreach (var (name, size) in ParseIndex(json))
+            {
+                var match = DailyFile().Match(name);
+                if (!match.Success || !order.Contains(match.Groups["table"].Value)) continue;
+                if (!DateOnly.TryParseExact(match.Groups["day"].Value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)) continue;
+                if (day < from || day > until || day.Year != month.Year || day.Month != month.Month) continue;
+                files.Add(new RemoteFile(Source.AcoustId, name, new Uri(endpoints.AcoustId, folder + "/" + name), $"acoustid/{folder}/{name}", size, null, match.Groups["table"].Value, day));
+            }
+        }
+        return [.. files.OrderBy(file => file.Day).ThenBy(file => order.IndexOf(file.Part))];
+    }
+
+    /// <summary>A month's <c>index.json</c>:<c>[{"name": "...", "size": 123}, ...]</c>. Folders have no size, and are
     /// left out.</summary>
     public static List<(string Name, long Size)> ParseIndex(string json)
     {

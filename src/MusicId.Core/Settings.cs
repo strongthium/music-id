@@ -103,8 +103,15 @@ public sealed class Settings
 
     /// <summary>Where the AcoustID data comes from in music-id's own form, published with <c>music-id publish</c>: the
     /// address of the folder that holds <c>acoustid/</c>, or that folder on this computer. Null replays AcoustID's own
-    /// daily files from the downloads instead.</summary>
-    public string? AcoustIdFrom { get; set; }
+    /// daily files from the downloads instead. A new data folder takes it from <see cref="DefaultAcoustIdFrom"/>; one
+    /// whose file was written before there was a default keeps replaying, as it did.</summary>
+    public string? AcoustIdFrom { get; set; } = DefaultAcoustIdFrom;
+
+    /// <summary>Where Strongthium publishes the AcoustID data, readable by anyone.</summary>
+    public const string DefaultAcoustIdFrom = "https://strongthium-music-id.s3.bhs.io.cloud.ovh.net/";
+
+    /// <summary>What the file and the switch say for replaying AcoustID's own daily files.</summary>
+    public const string NoAcoustIdFrom = "none";
 
     /// <summary>The downloads folder in use: <see cref="Downloads"/>, or the data folder's own.</summary>
     public string DownloadsFolder => Downloads ?? Path.Combine(DataFolder, "downloads");
@@ -221,7 +228,9 @@ public sealed class Settings
         if (form.Listen is not null) settings.Listen = form.Listen;
         if (form.Key is { Length: > 0 }) settings.Key = form.Key;
         if (form.Downloads is { Length: > 0 } downloads) settings.Downloads = Path.GetFullPath(downloads, dataFolder);
-        if (form.AcoustidFrom is { Length: > 0 } from) settings.AcoustIdFrom = from;
+        // Before there was a default, an empty or missing acoustid-from replayed the daily files, so it still does.
+        settings.AcoustIdFrom = form.AcoustidFrom is { Length: > 0 } from && !from.Equals(NoAcoustIdFrom, StringComparison.OrdinalIgnoreCase)
+            ? from : null;
         if (form.RefreshDays is not null) settings.RefreshDays = ParseDays(form.RefreshDays);
         if (form.AutoUpdate is { } autoUpdate) settings.AutoUpdate = autoUpdate;
         return settings;
@@ -236,7 +245,7 @@ public sealed class Settings
             Listen = Listen,
             Key = Key ?? "",
             Downloads = Downloads ?? "",
-            AcoustidFrom = AcoustIdFrom ?? "",
+            AcoustidFrom = AcoustIdFrom ?? NoAcoustIdFrom,
             RefreshDays = [.. RefreshDays.Select(day => day.ToString().ToLowerInvariant())],
             AutoUpdate = AutoUpdate,
         };
@@ -286,7 +295,8 @@ public sealed class SettingsSwitches
     {
         if (Downloads is not null) settings.Downloads = Downloads.Length == 0 || Downloads.Equals("default", StringComparison.OrdinalIgnoreCase) ? null : Path.GetFullPath(Downloads);
         if (AcoustIdFrom is not null)
-            settings.AcoustIdFrom = AcoustIdFrom.Length == 0 || AcoustIdFrom.Equals("none", StringComparison.OrdinalIgnoreCase) ? null
+            settings.AcoustIdFrom = AcoustIdFrom.Length == 0 || AcoustIdFrom.Equals(Settings.NoAcoustIdFrom, StringComparison.OrdinalIgnoreCase) ? null
+                : AcoustIdFrom.Equals("default", StringComparison.OrdinalIgnoreCase) ? Settings.DefaultAcoustIdFrom
                 : AcoustIdFrom.Contains("://", StringComparison.Ordinal) ? AcoustIdFrom : Path.GetFullPath(AcoustIdFrom);
         if (Listen is not null) settings.Listen = Listen;
         if (Key is not null) settings.Key = Key.Length == 0 || Key.Equals("none", StringComparison.OrdinalIgnoreCase) ? null : Key;

@@ -61,7 +61,7 @@ public sealed class RefreshTests : IDisposable
     [Fact]
     public async Task A_new_export_is_downloaded_into_its_own_folder_and_built()
     {
-        var settings = new Settings { DataFolder = Path.Combine(folder.Path, "data") };
+        var settings = new Settings { DataFolder = Path.Combine(folder.Path, "data"), AcoustIdFrom = null };
         var server = Server("20261209-002010");
         var state = new ServerState();
         using (var data = Manager(settings, state, server, At(9)))
@@ -97,7 +97,7 @@ public sealed class RefreshTests : IDisposable
     [Fact]
     public async Task A_failed_download_leaves_the_data_as_it_was_and_says_why()
     {
-        var settings = new Settings { DataFolder = Path.Combine(folder.Path, "data") };
+        var settings = new Settings { DataFolder = Path.Combine(folder.Path, "data"), AcoustIdFrom = null };
         var server = Server("20261209-002010");
         var state = new ServerState();
         using var data = Manager(settings, state, server, At(9));
@@ -121,7 +121,7 @@ public sealed class RefreshTests : IDisposable
     [Fact]
     public async Task A_downloads_folder_given_with_downloads_is_only_read()
     {
-        var settings = new Settings { DataFolder = Path.Combine(folder.Path, "data"), Downloads = Path.Combine(folder.Path, "fetched") };
+        var settings = new Settings { DataFolder = Path.Combine(folder.Path, "data"), Downloads = Path.Combine(folder.Path, "fetched"), AcoustIdFrom = null };
         var server = Server("20261209-002010");
         using var data = Manager(settings, new ServerState(), server, At(9));
         data.Load();
@@ -134,7 +134,7 @@ public sealed class RefreshTests : IDisposable
     [Fact]
     public async Task Asking_for_a_refresh_wakes_the_loop()
     {
-        var settings = new Settings { DataFolder = Path.Combine(folder.Path, "data") };
+        var settings = new Settings { DataFolder = Path.Combine(folder.Path, "data"), AcoustIdFrom = null };
         var server = Server("20261209-002010");
         var state = new ServerState();
         using var data = Manager(settings, state, server, At(9));

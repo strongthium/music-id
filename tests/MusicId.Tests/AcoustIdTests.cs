@@ -339,7 +339,7 @@ public sealed class AcoustIdTests
     public void The_server_replays_downloaded_days_opens_the_index_and_reports_it()
     {
         using var work = new WorkFolder();
-        var settings = new Settings { DataFolder = Path.Combine(work.Path, "data"), Downloads = Path.Combine(work.Path, "downloads") };
+        var settings = new Settings { DataFolder = Path.Combine(work.Path, "data"), Downloads = Path.Combine(work.Path, "downloads"), AcoustIdFrom = null };
         WriteDays(settings.DownloadsFolder, 3);
         var state = new ServerState();
         using (var data = new DataManager(settings, state, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance))

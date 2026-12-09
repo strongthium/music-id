@@ -25,7 +25,7 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
     public static readonly TimeSpan LookEvery = TimeSpan.FromMinutes(30);
 
     private readonly IAcoustIdSource acoustIdFrom = acoustIdSource ?? (settings.AcoustIdFrom is null ? new ReplayedDownloads(settings)
-        : new PublishedAcoustId(settings, client ?? (() => FetchClient.Create(connections: 2, program: "music-id"))));
+        : new PublishedAcoustId(settings, client ?? (() => FetchClient.Create(connections: 2, program: "music-id")), endpoints ?? Endpoints.Public, clock ?? TimeProvider.System));
     private readonly Endpoints sources = endpoints ?? Endpoints.Public;
     private readonly TimeProvider time = clock ?? TimeProvider.System;
     private readonly SemaphoreSlim wake = new(0, 1);

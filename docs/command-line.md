@@ -75,6 +75,7 @@ music-id settings
 Data folder    C:\ProgramData\music-id
 Settings file  C:\ProgramData\music-id\music-id.json
 Downloads      D:\music-id-data
+AcoustID from  https://strongthium-music-id.s3.bhs.io.cloud.ovh.net/ (Strongthium's, the default)
 Listen         127.0.0.1:7845
 API key        none
 Refresh days   wed,sat (MusicBrainz; AcoustID daily)

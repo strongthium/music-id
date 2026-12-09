@@ -13,8 +13,8 @@ which downloads the data.
 ## The short version
 
 ```
-music-id-fetch                                   # downloads MusicBrainz and AcoustID into D:\music-id-data (431 GB)
-music-id settings --downloads D:\music-id-data   # music-id builds its data from there
+music-id-fetch --acoustid none                   # downloads MusicBrainz into D:\music-id-data (8.5 GB)
+music-id settings --downloads D:\music-id-data   # music-id builds MusicBrainz's data from there, and takes AcoustID's from Strongthium's copy
 music-id                                         # builds the data, then answers on http://127.0.0.1:7845
 music-id status                                  # how the build is going, and when it's ready
 curl -d '{"fingerprint":"AQAD…","duration":215}' http://127.0.0.1:7845/v1/lookup

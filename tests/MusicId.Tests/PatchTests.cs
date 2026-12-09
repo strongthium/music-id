@@ -134,7 +134,7 @@ public sealed class PatchTests
 
         // A patch that can't be opened is dropped, and the next refresh makes it again.
         File.WriteAllText(Path.Combine(patch, "dead.bin"), "x");
-        var settings = new Settings { DataFolder = data, Downloads = downloads };
+        var settings = new Settings { DataFolder = data, Downloads = downloads, AcoustIdFrom = null };
         var state = new ServerState();
         using (var manager = new DataManager(settings, state, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance))
         {
@@ -383,6 +383,86 @@ public sealed class PatchTests
         using var actual = new AcoustIdStore(folder, AcoustIdFolder.ArchiveFolder(copy));
         Assert.Equal(expected.Manifest.Through, actual.Manifest.Through);
         Assert.True(actual.Manifest.TagsComplete);
+        SameAnswers(simulation, expected, actual);
+    }
+
+    sealed class MovingClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; }
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public async Task A_copy_takes_the_days_the_published_set_doesnt_have_yet_from_AcoustID_itself()
+    {
+        using var work = new WorkFolder();
+        var downloads = Path.Combine(work.Path, "downloads");
+        var simulation = new Simulation(43);
+        simulation.Write(downloads, 9);
+        var cancel = TestContext.Current.CancellationToken;
+
+        // AcoustID: its own days 1 to 9, and day 10 without its track_mbid, so not whole.
+        var server = new FakeServer();
+        var month = Path.Combine(downloads, "acoustid", "2011", "2011-08");
+        var index = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(month, "*-update.jsonl.gz"))
+        {
+            var name = Path.GetFileName(file);
+            server.Files[new Uri(FakeServer.AcoustId, "2011/2011-08/" + name).AbsoluteUri] = File.ReadAllBytes(file);
+            index.Add($"{{\"name\":\"{name}\",\"size\":{new FileInfo(file).Length}}}");
+        }
+        index.Add("{\"name\":\"2011-08-28-track-update.jsonl.gz\",\"size\":20}");
+        server.Text(new Uri(FakeServer.AcoustId, "2011/2011-08/"), "index.json", "[" + string.Join(",", index) + "]");
+
+        // The publisher: a base through day 7, then day 8.
+        var publisher = Path.Combine(work.Path, "publisher");
+        var published = Path.Combine(work.Path, "published");
+        const string source = "https://data.example/music-id/";
+        void Serve()
+        {
+            foreach (var file in Directory.EnumerateFiles(published, "*", SearchOption.AllDirectories))
+                server.Files[new Uri(new Uri(source), Path.GetRelativePath(published, file).Replace(Path.DirectorySeparatorChar, '/')).AbsoluteUri] = File.ReadAllBytes(file);
+        }
+        AcoustIdFolder.Build(publisher, downloads, null, cancel, Day1.AddDays(6));
+        AcoustIdPublisher.Publish(publisher, downloads, published, makeBase: true, null, cancel);
+        AcoustIdFolder.Build(publisher, downloads, null, cancel, Day1.AddDays(7));
+        AcoustIdPublisher.Publish(publisher, downloads, published, makeBase: false, null, cancel);
+        Serve();
+
+        var copy = Path.Combine(work.Path, "copy");
+        var clock = new MovingClock { Now = new DateTimeOffset(Day1.AddDays(9).ToDateTime(new TimeOnly(12, 0)), TimeSpan.Zero) };
+        using var http = server.Client();
+        var subscription = new AcoustIdSubscription(copy, source, http, new Fetch.Endpoints(FakeServer.MusicBrainz, FakeServer.AcoustId, Day1), clock);
+        bool AskedAcoustId(string day) => server.Requests.Any(request => request.Url.StartsWith(FakeServer.AcoustId.AbsoluteUri, StringComparison.Ordinal) && request.Url.Contains(day, StringComparison.Ordinal));
+
+        // A day after day 9: AcoustID's day 9 is too new to take, so it isn't even asked for.
+        await subscription.UpdateAsync(null, cancel);
+        Assert.Equal(Day1.AddDays(7), AcoustIdReplay.ReadProgress(AcoustIdFolder.Root(copy))!.Through);
+        Assert.False(await subscription.HasWorkAsync(cancel));
+        Assert.DoesNotContain(server.Requests, request => request.Url.StartsWith(FakeServer.AcoustId.AbsoluteUri, StringComparison.Ordinal));
+
+        // A day later, the set still ends at day 8: day 9 comes from AcoustID, and day 8 doesn't, nor day 10, not whole.
+        clock.Now = clock.Now.AddDays(1);
+        Assert.True(await subscription.HasWorkAsync(cancel));
+        var folder = (await subscription.UpdateAsync(null, cancel))!;
+        Assert.Equal(Day1.AddDays(8), AcoustIdReplay.ReadProgress(AcoustIdFolder.Root(copy))!.Through);
+        Assert.True(AskedAcoustId("2011-08-27-fingerprint"));
+        Assert.False(AskedAcoustId("2011-08-26-"));
+        Assert.False(AskedAcoustId("2011-08-28-"));
+        Assert.False(Directory.EnumerateFiles(Path.Combine(copy, "acoustid-incoming"), "*", SearchOption.AllDirectories).Any());
+
+        // The set's own day 9, when it comes, is passed over.
+        AcoustIdFolder.Build(publisher, downloads, null, cancel);
+        AcoustIdPublisher.Publish(publisher, downloads, published, makeBase: false, null, cancel);
+        Serve();
+        Assert.False(await subscription.HasWorkAsync(cancel));
+        Assert.Equal(folder, await subscription.UpdateAsync(null, cancel));
+
+        var full = Path.Combine(work.Path, "full");
+        var built = AcoustIdFolder.Build(full, downloads, null, cancel)!;
+        using var expected = new AcoustIdStore(built, AcoustIdFolder.ArchiveFolder(full));
+        using var actual = new AcoustIdStore(folder, AcoustIdFolder.ArchiveFolder(copy));
+        Assert.Equal(expected.Manifest.Through, actual.Manifest.Through);
         SameAnswers(simulation, expected, actual);
     }
 
