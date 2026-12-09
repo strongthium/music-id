@@ -32,11 +32,11 @@ internal sealed class ReplayedDownloads(Settings settings) : IAcoustIdSource
         AcoustIdFolder.Build(settings.DataFolder, settings.DownloadsFolder, progress, stop);
 }
 
-/// <summary>Takes the AcoustID data in music-id's own form, published with <c>music-id publish</c>, from
-/// <see cref="Settings.AcoustIdFrom"/>: its base the first time, then each day after.</summary>
+/// <summary>Takes the AcoustID base published with <c>music-id publish</c> from <see cref="Settings.AcoustIdFrom"/> the
+/// first time, then each day after it from AcoustID itself.</summary>
 internal sealed class PublishedAcoustId(Settings settings, Func<HttpClient> client, Endpoints endpoints, TimeProvider clock) : IAcoustIdSource
 {
-    public string Where => $"the AcoustID data published at {settings.AcoustIdFrom}, and AcoustID's own days it doesn't have yet";
+    public string Where => $"the AcoustID base published at {settings.AcoustIdFrom}, and AcoustID's own days after it";
 
     public bool HasWork()
     {

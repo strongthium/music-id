@@ -10,7 +10,7 @@
 music-id [serve] [settings]
 music-id status [settings]
 music-id settings [settings] | refresh [settings]
-music-id publish <folder> [--base] [--upload] [--upload-settings <file>] [settings]
+music-id publish <folder> [--upload] [--upload-settings <file>] [settings]
 music-id upload <folder> [--upload-settings <file>] [settings] | upload --write-upload-settings [<file>]
 music-id service install [settings] | service uninstall [--data <folder>] [--yes]
 music-id about | update [--yes] | help
@@ -100,17 +100,18 @@ nothing was newer it says what the data is (`The data is up to date: MusicBrainz
 ## publish
 
 ```
-music-id publish <folder> [--base] [--upload] [--upload-settings <file>] [settings]
+music-id publish <folder> [--upload] [--upload-settings <file>] [settings]
 ```
 
-Writes the AcoustID data in music-id's own form into `<folder>/acoustid/`, for other copies to start from with
-`--acoustid-from`: a base the first time, or with `--base`, then each day replayed since the last time. music-id has to
-be stopped on that data folder, so the data stays still, and AcoustID's daily files for those days have to be in the
-downloads. On the same drive as the data folder, the fingerprint archive isn't copied: each of its files is a hard link
-to the data folder's, so it takes no room and no time. See [Publishing the AcoustID data](the-data.md#publishing-the-acoustid-data).
+Writes a base of the AcoustID data in music-id's own form into `<folder>/acoustid/`, as of the last day replayed, for
+other copies to start from with `--acoustid-from`; they take each day after it from AcoustID itself. When the base there
+is already as of that day, nothing is written. An older base's folder is left where it is, for a copy still
+downloading it. music-id has to be stopped on that data folder, so the data stays still. On the same drive as the data
+folder, the fingerprint archive isn't copied: each of its files is a hard link to the data folder's, so it takes no room
+and no time. See [Publishing the AcoustID data](the-data.md#publishing-the-acoustid-data).
 
 ```
-Published into D:\published: the base through 2026-12-05 (191.2 GB), and 3 days after it.
+Published into D:\published: the base through 2026-12-05 (197.8 GB).
 ```
 
 With `--upload`, it then does what `upload` does with the same folder, so a schedule needs only the one line.
@@ -126,8 +127,9 @@ Sends the files `publish` wrote in `<folder>` to an S3-compatible bucket, such a
 copies take them from with `--acoustid-from <the bucket's address>`. Each file goes up readable by anyone
 (`public-read`), since that's how a file is made public where a bucket has no policies of its own. The manifest goes up
 last, so it never names a file that isn't there yet. A file the bucket has already, the same size and SHA-256, isn't
-sent again, so after the base only the new days go up. Files over 64 MB go up in parts, four at a time; a part that
-fails is tried again, and an upload that can't finish is called off, so no half-sent parts are left in the bucket.
+sent again. A newer base is in a folder of its own, so it goes up whole, and the older one stays in the bucket until
+it's deleted there. Files over 64 MB go up in parts, four at a time; a part that fails is tried again, and an upload
+that can't finish is called off, so no half-sent parts are left in the bucket.
 
 The bucket's address and keys are never in `music-id.json` or given on the command line. They're in a file of their
 own: `upload.json` in the data folder, or the file `--upload-settings` names. `--write-upload-settings` writes an empty
@@ -148,13 +150,13 @@ one to fill in (readable by its owner only, on Linux), and never writes over one
 | `region` | the region the requests are signed for. Left empty, it's the part of the address after `s3.`: `bhs` above |
 | `access-key`, `secret-key` | the S3 keys of a user that can write to the bucket. On OVHcloud: Object Storage, Users, a user with the Object Storage Operator role |
 
-Nothing has to be typed while it runs, so it can run on a schedule, such as daily after the AcoustID refresh:
+Nothing has to be typed while it runs, so it can run on a schedule, such as every couple of months:
 `music-id publish D:\published --upload`. Keep the file where only that account can read it.
 
 ```
-Uploading acoustid/days/2026/acoustid-2026-12-06.day (0.03 GB)…
-0.0 of 0.1 GB sent, 3.1 MB/s
-Uploaded 3 files (0.1 GB); 77 were there already.
+Uploading acoustid/base-2026-12-05/state/tracks.bin.br (1.39 GB)…
+1.4 of 197.8 GB sent, 28.6 MB/s
+Uploaded 79 files (197.8 GB); 0 were there already.
 ```
 
 ## What it returns

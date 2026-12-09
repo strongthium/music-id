@@ -28,10 +28,10 @@ acoustid/2026/2026-12/2026-12-05-fingerprint-update.jsonl.gz, …
 - **MusicBrainz:** the newest export there with `mbdump.tar.bz2`. With `mbdump-derived.tar.bz2` too, the answers have
   genres; with `mbdump-cover-art-archive.tar.bz2`, each release says whether it has a front cover. Without them, they
   don't.
-- **AcoustID:** the AcoustID data in music-id's own form, published by Strongthium with `music-id publish`, or by
-  another copy given with `--acoustid-from`: see [Publishing the AcoustID data](#publishing-the-acoustid-data). With
-  `--acoustid-from none`, the days in the downloads instead, in order, from the first: AcoustID's own daily files, which
-  is why those downloads are so big.
+- **AcoustID:** a base in music-id's own form, published by Strongthium with `music-id publish` (or by another copy,
+  given with `--acoustid-from`), then each day after it from AcoustID itself, never kept in the downloads: see
+  [Publishing the AcoustID data](#publishing-the-acoustid-data). With `--acoustid-from none`, the days in the downloads
+  instead, in order, from the first: AcoustID's own daily files, which is why those downloads are so big.
 
 The quickest way to fill the folder is music-id-fetch. A folder given with `--downloads` is only ever read: keeping it up
 to date is music-id-fetch's job.
@@ -91,31 +91,29 @@ full, as before.
 
 ### Publishing the AcoustID data
 
-A copy that replays AcoustID's own days can publish the data for other copies to start from, so they don't download
-AcoustID's 423 GB of daily files or replay them:
+A copy that replays AcoustID's own days can publish a base for other copies to start from, so they don't download
+almost two decades of AcoustID's daily files (423 GB) or replay them, and AcoustID's server isn't asked for them:
 
 ```
 music-id publish D:\published
-music-id publish D:\published --base
 ```
 
 It writes `acoustid/` into the folder: a base (the replay's tables, every fingerprint, the submitted tags, and the
-index, rolled in so it's as of the same day), then each day replayed since as one file in music-id's own form, about
-38% of the size of AcoustID's own files for the day. `manifest.json` lists every file with its size and SHA-256, and
-`NOTICE.txt` the credit AcoustID's license asks for. The first time, or with `--base`, it writes a new base; after that,
-only the days since the last time. It needs music-id stopped on that data folder, and AcoustID's days still in the
-downloads. The folder is files and nothing else, so it can be put anywhere to download from. `music-id upload` sends it
-to an S3-compatible bucket, only what's new each time, and `music-id publish D:\published --upload` does both, for a
-schedule. The bucket's address and keys go in `upload.json`, a file of their own. See
-[upload](command-line.md#upload).
+index, rolled in so it's as of the same day), as of the last day replayed. `manifest.json` lists every file with its
+size and SHA-256, and `NOTICE.txt` the credit AcoustID's license asks for. Run again later, every couple of months or
+so, it writes a newer base beside the older one, unless the one there is already as of the same day. Days aren't
+published: copies take them from AcoustID. It needs music-id stopped on that data folder. The folder is files and
+nothing else, so it can be put anywhere to download from. `music-id upload` sends it to an S3-compatible bucket, only
+what's new each time, and `music-id publish D:\published --upload` does both, for a schedule. The bucket's address and
+keys go in `upload.json`, a file of their own. See [upload](command-line.md#upload).
 
 Strongthium publishes it to `https://strongthium-music-id.s3.bhs.io.cloud.ovh.net/`, which is where every copy takes it
 from unless told otherwise. Another copy, given `--acoustid-from https://example.org/music-id/` (where the folder is), or
-the folder itself, downloads the base the first time, checks every file against its SHA-256, puts it in place, then
-replays each published day as it would AcoustID's own, and patches its index the same way. A day AcoustID has put out
-that the published set still doesn't have two days later (UTC), it downloads from AcoustID itself and replays the same
-way, so it keeps up even when the set falls behind; the set's own file for that day, when it comes, is passed over. It
-answers exactly as the copy that published.
+the folder itself, downloads the base the first time, checks every file against its SHA-256, and puts it in place. Each
+day after the base it downloads from AcoustID itself, once AcoustID has put it out (the day after, UTC) with every
+table, replays it as a copy that replayed every day would, and patches its index the same way. It answers exactly as a
+copy that replayed every day. A newer base published later isn't downloaded by a copy that has started: its days
+already bring it as far.
 
 The data stays under AcoustID's license, CC BY-SA 3.0 (the links to MusicBrainz under CC0): it can be shared, also
 commercially, with the credit, under the same license, and without anything that stops people from downloading it.

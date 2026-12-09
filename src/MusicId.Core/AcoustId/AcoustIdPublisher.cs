@@ -15,7 +15,8 @@ public sealed record PublishedBase(DateOnly Through, string Index, IReadOnlyList
 
 public sealed record PublishedDay(DateOnly Day, PublishedFile File);
 
-/// <summary>What a published set holds, in <c>acoustid/manifest.json</c>: a base, and every day after it, in order.</summary>
+/// <summary>What a published set holds, in <c>acoustid/manifest.json</c>: a base. <see cref="Days"/> is kept for the
+/// format, and is empty: copies take each day after the base from AcoustID itself.</summary>
 public sealed record PublishManifest(int Format, string Codec, DateTime Updated, string License, string Credit,
     PublishedBase? Base, IReadOnlyList<PublishedDay> Days)
 {
@@ -28,13 +29,12 @@ public sealed record PublishManifest(int Format, string Codec, DateTime Updated,
 }
 
 /// <summary>
-/// Publishes the AcoustID data in music-id's own form, for other copies of music-id to start from and keep up to date
-/// with, instead of AcoustID's daily files and a replay of every day:
+/// Publishes the AcoustID data in music-id's own form, for other copies of music-id to start from instead of downloading
+/// and replaying almost two decades of AcoustID's daily files; each day after it they take from AcoustID itself:
 /// <list type="bullet">
 /// <item>a base: the replay's tables, the fingerprint archive, the submitted tags, and the index, rolled in so it's as
 /// of the same day. The tables that compress well are stored with Brotli; the archive and term lists, which don't,
 /// as they are;</item>
-/// <item>each day after it, as a condensed day (<see cref="CondensedDay"/>), written from AcoustID's own files;</item>
 /// <item><c>manifest.json</c>, with each file's size and SHA-256, and <c>NOTICE.txt</c>, the credit the license asks
 /// for.</item>
 /// </list>
@@ -43,12 +43,11 @@ public sealed record PublishManifest(int Format, string Codec, DateTime Updated,
 public static class AcoustIdPublisher
 {
     /// <summary>
-    /// Brings the published set in <paramref name="output"/> up to date: a new base when <paramref name="makeBase"/>
-    /// or there's none yet, then the days replayed since the last one published. Days come from the AcoustID files in
-    /// <paramref name="downloads"/>, which have to be those replayed. Returns the manifest written.
+    /// Publishes a new base into <paramref name="output"/>, as of the last day replayed, unless the one there is already
+    /// as of that day. Days aren't published: copies take each day after the base from AcoustID itself. An older base's
+    /// folder is left where it is, for a copy still downloading it. Returns the manifest.
     /// </summary>
-    public static PublishManifest Publish(string dataFolder, string downloads, string output, bool makeBase,
-        Action<string>? progress = null, CancellationToken cancel = default)
+    public static PublishManifest Publish(string dataFolder, string output, Action<string>? progress = null, CancellationToken cancel = default)
     {
         var folder = Path.Combine(output, "acoustid");
         Directory.CreateDirectory(folder);
@@ -63,30 +62,15 @@ public static class AcoustIdPublisher
 
         var through = AcoustIdReplay.ReadProgress(AcoustIdFolder.Root(dataFolder))?.Through
             ?? throw new InvalidOperationException("Nothing has been replayed yet in " + dataFolder + ".");
-        var baseOf = manifest?.Base;
-        if (makeBase || baseOf is null)
+        if (manifest?.Base is { } published && published.Through >= through)
         {
-            progress?.Invoke($"Writing the base, through {through:yyyy-MM-dd}…");
-            baseOf = WriteBase(dataFolder, folder, through, progress, cancel);
+            progress?.Invoke($"The base published is already through {published.Through:yyyy-MM-dd}.");
+            return manifest;
         }
+        progress?.Invoke($"Writing the base, through {through:yyyy-MM-dd}…");
+        var baseOf = WriteBase(dataFolder, folder, through, progress, cancel);
 
-        // Days published before stay, for copies that started from an older base.
-        var days = (manifest?.Days ?? []).ToList();
-        var last = days.Count > 0 && days[^1].Day > baseOf.Through ? days[^1].Day : baseOf.Through;
-        foreach (var day in DailyFiles.Find(downloads, last, through))
-        {
-            cancel.ThrowIfCancellationRequested();
-            var relative = $"days/{day.Day:yyyy}/{CondensedDay.FileName(day.Day)}";
-            var path = Path.Combine(folder, relative.Replace('/', Path.DirectorySeparatorChar));
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            CondensedDay.Write(day, path, codec, cancel);
-            days.Add(new PublishedDay(day.Day, Describe(path, relative, null, null)));
-            progress?.Invoke($"Wrote {day.Day:yyyy-MM-dd}.");
-        }
-        if (last < through && (days.Count == 0 || days[^1].Day < through))
-            throw new InvalidDataException($"AcoustID's files for {days[^1].Day.AddDays(1):yyyy-MM-dd} on aren't in {downloads}, though they've been replayed.");
-
-        var written = new PublishManifest(PublishManifest.CurrentFormat, codec.Id, DateTime.UtcNow, PublishManifest.LicenseName, PublishManifest.CreditText, baseOf, days);
+        var written = new PublishManifest(PublishManifest.CurrentFormat, codec.Id, DateTime.UtcNow, PublishManifest.LicenseName, PublishManifest.CreditText, baseOf, []);
         File.WriteAllText(Path.Combine(folder, "NOTICE.txt"), PublishManifest.CreditText + Environment.NewLine);
         File.WriteAllText(manifestPath + ".new", JsonSerializer.Serialize(written, AcoustIdReplay.Json.Options));
         File.Move(manifestPath + ".new", manifestPath, overwrite: true);

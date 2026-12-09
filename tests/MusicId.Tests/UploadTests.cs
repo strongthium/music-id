@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
 using Strongthium.MusicId.AcoustId;
+using Strongthium.MusicId.Fetch;
 using Strongthium.MusicId.Upload;
 
 namespace Strongthium.MusicId.Tests;
@@ -82,7 +83,7 @@ public sealed class UploadTests
         var publisher = Path.Combine(work.Path, "publisher");
         var published = Path.Combine(work.Path, "published");
         AcoustIdFolder.Build(publisher, downloads, null, cancel, Day1.AddDays(5));
-        AcoustIdPublisher.Publish(publisher, downloads, published, makeBase: true, null, cancel);
+        AcoustIdPublisher.Publish(publisher, published, null, cancel);
 
         var bucket = new FakeBucket();
         var target = new UploadTarget { To = Bucket, AccessKey = AccessKey, SecretKey = SecretKey };
@@ -107,16 +108,19 @@ public sealed class UploadTests
             Assert.Equal(item.Sha256, stored.Sha256);
         }
 
-        // Nothing new: nothing sent. Then the days after the base: only those, and the manifest.
+        // Nothing new: nothing sent. Then a newer base: its files and the manifest; the older base stays in the bucket.
         var again = await upload.RunAsync(published, null, cancel);
         Assert.Equal(new UploadResult(0, items.Count, 0), again);
         AcoustIdFolder.Build(publisher, downloads, null, cancel);
-        AcoustIdPublisher.Publish(publisher, downloads, published, makeBase: false, null, cancel);
-        var days = await upload.RunAsync(published, null, cancel);
-        Assert.Equal(3, days.Uploaded);   // the two days and the manifest; NOTICE.txt is the same, so it isn't sent
-        Assert.Equal(items.Count - 1, days.Skipped);   // all but the old manifest
-        Assert.All(bucket.Order.TakeLast(3).SkipLast(1), key => Assert.StartsWith("acoustid/days/", key));
+        var newer = AcoustIdPublisher.Publish(publisher, published, null, cancel);
+        Assert.Equal(Day1.AddDays(7), newer.Base!.Through);
+        Assert.Empty(newer.Days);
+        var renewed = await upload.RunAsync(published, null, cancel);
+        Assert.Equal(1, renewed.Skipped);   // NOTICE.txt is the same, so it isn't sent
+        Assert.Equal(PublishedUpload.Items(published).Count - 1, renewed.Uploaded);
+        Assert.All(bucket.Order.TakeLast(renewed.Uploaded).SkipLast(1), key => Assert.StartsWith("acoustid/base-2011-08-26/", key));
         Assert.Equal("acoustid/manifest.json", bucket.Order.Last());
+        Assert.Contains(bucket.Objects.Keys, key => key.StartsWith("acoustid/base-2011-08-24/", StringComparison.Ordinal));
 
         // A copy, reading the bucket's public files as anyone would.
         var server = new FakeServer();
@@ -124,7 +128,7 @@ public sealed class UploadTests
             if (stored.Acl == "public-read") server.Files[new Uri(new Uri(Bucket), key).AbsoluteUri] = stored.Bytes;
         var copy = Path.Combine(work.Path, "copy");
         using var anyone = server.Client();
-        var folder = await new AcoustIdSubscription(copy, Bucket, anyone).UpdateAsync(null, cancel);
+        var folder = await new AcoustIdSubscription(copy, Bucket, anyone, new Endpoints(FakeServer.MusicBrainz, FakeServer.AcoustId, Day1), new FixedClock(new DateTimeOffset(Day1.AddDays(8).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero))).UpdateAsync(null, cancel);
         Assert.NotNull(folder);
         Assert.Equal(AcoustIdReplay.ReadProgress(AcoustIdFolder.Root(publisher))!.Through, AcoustIdReplay.ReadProgress(AcoustIdFolder.Root(copy))!.Through);
         foreach (var table in new[] { "tracks.bin", "links.bin", "track-tags.bin", "track-meta.bin" })

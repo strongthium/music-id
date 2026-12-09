@@ -344,6 +344,8 @@ public sealed class Fetcher(HttpClient http, FetchOptions options, Catalog catal
             }
             else if (have == size)
             {
+                // An empty file has nothing to download, but still has to be there.
+                if (size == 0) File.Create(part).Dispose();
                 Interlocked.Exchange(ref tracker.Done, have);
                 return;
             }

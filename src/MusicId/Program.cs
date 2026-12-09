@@ -8,7 +8,7 @@ const string Usage = """
     music-id [serve] [settings]
     music-id status [settings]
     music-id settings [settings] | refresh [settings]
-    music-id publish <folder> [--base] [--upload] [--upload-settings <file>] [settings]
+    music-id publish <folder> [--upload] [--upload-settings <file>] [settings]
     music-id upload <folder> [--upload-settings <file>] [settings] | upload --write-upload-settings [<file>]
     music-id service install [settings] | service uninstall [--data <folder>] [--yes]
     music-id about | update [--yes] | help
@@ -20,10 +20,10 @@ const string Usage = """
       settings           the settings in use; with settings given, saves them in music-id.json
       refresh            refreshes the data now: asks the copy that's running, or downloads and builds what's
                          newer, then stops
-      publish            writes the AcoustID data in music-id's own form into <folder>, for other copies to
-                         start from (--acoustid-from): a base the first time, or with --base, then each day
-                         replayed since. Needs the AcoustID days in the downloads and music-id stopped.
-                         With --upload, uploads what's new afterwards
+      publish            writes a base of the AcoustID data in music-id's own form into <folder>, as of the
+                         last day replayed, for other copies to start from (--acoustid-from); they take each
+                         day after it from AcoustID. Needs music-id stopped. With --upload, uploads what's
+                         new afterwards
       upload             sends the files of <folder> that the bucket doesn't have yet, each readable by
                          anyone, the manifest last. The bucket's address and keys are in upload.json in the
                          data folder, or the file --upload-settings names; --write-upload-settings writes an
@@ -46,11 +46,12 @@ const string Usage = """
                               *:7845 for every address. Anything but this computer needs a key
       --key <key>             an API key of 16 characters or more, which every request then sends in the
                               X-Api-Key header. --key none takes it away
-      --acoustid-from <from>  where to take the AcoustID data published with music-id publish from: an address
+      --acoustid-from <from>  where to take the AcoustID base published with music-id publish from: an address
                               like https://example.org/music-id/, or a folder (default: Strongthium's, at
                               https://strongthium-music-id.s3.bhs.io.cloud.ovh.net/). --acoustid-from none
                               replays AcoustID's own daily files from the downloads instead, and
-                              --acoustid-from default goes back to Strongthium's
+                              --acoustid-from default goes back to Strongthium's. Each day after the base
+                              comes from AcoustID itself
       --refresh-days <days>   when to look for MusicBrainz's new export: wed,sat (the default), other days,
                               daily or never. AcoustID's new data is looked for daily
       --auto-update [on|off]  install new versions by itself (default: off, and they're reported in the status)
@@ -71,7 +72,6 @@ var command = "serve";
 string? action = null;
 var yes = false;
 var asService = false;
-var publishBase = false;
 var publishUpload = false;
 var writeUploadSettings = false;
 string? uploadSettings = null;
@@ -90,7 +90,6 @@ for (var i = 0; i < args.Length; i++)
                 command = "publish";
                 action = i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? args[++i] : throw new ArgumentException("publish is followed by the folder to publish into.");
                 break;
-            case "--base" when command == "publish": publishBase = true; break;
             case "--upload" when command == "publish": publishUpload = true; break;
             case "upload" when i == 0:
                 command = "upload";
@@ -139,7 +138,7 @@ switch (command)
     case "settings": return SettingsCommand();
     case "refresh": return await RefreshAsync();
     case "publish":
-        var published = Publish(action!, publishBase);
+        var published = Publish(action!);
         return published != 0 || !publishUpload ? published : await UploadAsync(action!);
     case "upload" when writeUploadSettings:
         return WriteUploadSettings();
@@ -330,7 +329,7 @@ async Task<int> RefreshAsync()
     return 0;
 }
 
-int Publish(string output, bool makeBase)
+int Publish(string output)
 {
     if (LoadSettings(out var settings) is var code and not 0) return code;
     using var folderLock = FolderLock.TryTake(settings.DataFolder);
@@ -347,9 +346,9 @@ int Publish(string output, bool makeBase)
     };
     try
     {
-        var manifest = Strongthium.MusicId.AcoustId.AcoustIdPublisher.Publish(settings.DataFolder, settings.DownloadsFolder, Path.GetFullPath(output), makeBase,
+        var manifest = Strongthium.MusicId.AcoustId.AcoustIdPublisher.Publish(settings.DataFolder, Path.GetFullPath(output),
             message => Console.WriteLine(message), stopping.Token);
-        Console.WriteLine($"Published into {Path.GetFullPath(output)}: the base through {manifest.Base!.Through:yyyy-MM-dd} ({manifest.Base.Files.Sum(f => f.Bytes) / 1e9:0.0} GB), and {manifest.Days.Count:N0} days after it.");
+        Console.WriteLine($"Published into {Path.GetFullPath(output)}: the base through {manifest.Base!.Through:yyyy-MM-dd} ({manifest.Base.Files.Sum(f => f.Bytes) / 1e9:0.0} GB).");
         return 0;
     }
     catch (OperationCanceledException)

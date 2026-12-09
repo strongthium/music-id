@@ -5,21 +5,16 @@ using Strongthium.MusicId.Fetch;
 namespace Strongthium.MusicId.AcoustId;
 
 /// <summary>
-/// Keeps the AcoustID data up to date from a published set (<see cref="AcoustIdPublisher"/>) instead of AcoustID's daily
-/// files: the first time, its base, put in place as it is, then each day after the last one replayed, replayed as
-/// AcoustID's own days are. <c>source</c> is the address of the folder that holds <c>acoustid/</c>, or that folder on
-/// this computer. Files are downloaded into <c>acoustid-incoming/</c> in the data folder, checked against their SHA-256,
-/// and taken away once used; a stopped download continues where it was.
-/// <para>Given <paramref name="acoustId"/>, a day AcoustID has published that the set still hasn't, once it's
-/// <see cref="OwnDaysAfter"/> days old, is taken from AcoustID's own daily files instead, so a copy keeps up even when
-/// the set falls behind. The set's own day for it, when it comes, is then passed over: both replay the same.</para>
+/// Keeps the AcoustID data up to date from a published base (<see cref="AcoustIdPublisher"/>) and AcoustID's own daily
+/// files: the first time, the base, put in place as it is, so that almost two decades of AcoustID's days don't have to
+/// be downloaded and replayed; then each day after the last one replayed, downloaded from AcoustID
+/// (<paramref name="acoustId"/>) and replayed here, as a copy that replayed every day would. <c>source</c> is the
+/// address of the folder that holds <c>acoustid/</c>, or that folder on this computer. Files are downloaded into
+/// <c>acoustid-incoming/</c> in the data folder, checked, and taken away once used; a stopped download continues where
+/// it was. A newer base published later isn't taken by a copy that has started: its days already bring it further.
 /// </summary>
-public sealed class AcoustIdSubscription(string dataFolder, string source, HttpClient http, Endpoints? acoustId = null, TimeProvider? clock = null)
+public sealed class AcoustIdSubscription(string dataFolder, string source, HttpClient http, Endpoints acoustId, TimeProvider? clock = null)
 {
-    /// <summary>How old a day has to be (UTC) before it's taken from AcoustID's own files: AcoustID puts a day out the
-    /// day after, and the published day, a third of the size, has a day more to come out first.</summary>
-    public const int OwnDaysAfter = 2;
-
     readonly string incoming = Path.Combine(dataFolder, "acoustid-incoming");
 
     public string Source => source;
@@ -41,60 +36,53 @@ public sealed class AcoustIdSubscription(string dataFolder, string source, HttpC
         return manifest;
     }
 
-    /// <summary>Whether the set has a base to start from, or there are days after the last one replayed, in the set or
-    /// AcoustID's own.</summary>
+    /// <summary>Whether there's a base to start from, or AcoustID has days after the last one replayed. Once started,
+    /// only AcoustID is asked, and only when yesterday's day hasn't been replayed yet.</summary>
     public async Task<bool> HasWorkAsync(CancellationToken cancel)
     {
         var through = AcoustIdReplay.ReadProgress(AcoustIdFolder.Root(dataFolder))?.Through;
-        var manifest = await ManifestAsync(cancel);
-        if (through is null) return manifest.Base is not null;
-        if (manifest.Days.Any(day => day.Day > through) || AcoustIdFolder.CurrentManifest(dataFolder)?.Through != through) return true;
+        if (through is null) return (await ManifestAsync(cancel)).Base is not null;
+        if (AcoustIdFolder.CurrentManifest(dataFolder)?.Through != through) return true;
         return (await OwnDaysAsync(through.Value, cancel)).Count > 0;
     }
 
-    /// <summary>AcoustID's own whole days after <paramref name="after"/>, old enough to take, in order, stopping at the
-    /// first that isn't whole: none without <c>acoustId</c>, and nothing is asked while there can't be one.</summary>
+    /// <summary>AcoustID's whole days after <paramref name="after"/>, in order, stopping at the first that isn't there or
+    /// isn't whole yet. A day is whole once every table music-id replays is listed, or, as some days have no
+    /// <c>meta</c> or <c>track_meta</c>, once the four it needs are and a later day is listed too. AcoustID puts a day out
+    /// once it's over, so nothing is asked while yesterday's has been replayed.</summary>
     public async Task<List<List<RemoteFile>>> OwnDaysAsync(DateOnly after, CancellationToken cancel)
     {
         var days = new List<List<RemoteFile>>();
-        if (acoustId is null) return days;
-        var until = DateOnly.FromDateTime((clock ?? TimeProvider.System).GetUtcNow().UtcDateTime).AddDays(-OwnDaysAfter);
+        var time = clock ?? TimeProvider.System;
+        var until = DateOnly.FromDateTime(time.GetUtcNow().UtcDateTime).AddDays(-1);
         if (after >= until) return days;
-        var byDay = (await new CatalogReader(http, acoustId, clock ?? TimeProvider.System).AcoustIdFilesAsync(after.AddDays(1), until, cancel))
+        var byDay = (await new CatalogReader(http, acoustId, time).AcoustIdFilesAsync(after.AddDays(1), until, cancel))
             .GroupBy(file => file.Day!.Value).ToDictionary(group => group.Key, group => group.ToList());
         for (var day = after.AddDays(1); day <= until && byDay.TryGetValue(day, out var files); day = day.AddDays(1))
         {
-            if (!DailyFiles.Tables.All(table => files.Any(file => file.Part == table))) break;
+            bool Has(IEnumerable<string> tables) => tables.All(table => files.Any(file => file.Part == table));
+            var later = day;
+            if (!(Has(DataSets.DefaultAcoustId) || (Has(DailyFiles.Tables) && byDay.Keys.Any(other => other > later)))) break;
             days.Add(files);
         }
         return days;
     }
 
-    /// <summary>Brings the AcoustID data up to date: the folder to switch to, or null when nothing changed.</summary>
+    /// <summary>Brings the AcoustID data up to date: the folder to switch to, or null when there's nothing to start
+    /// from yet.</summary>
     public async Task<string?> UpdateAsync(Action<double, string>? progress, CancellationToken cancel)
     {
-        var manifest = await ManifestAsync(cancel);
         var root = AcoustIdFolder.Root(dataFolder);
         if (AcoustIdReplay.ReadProgress(root) is null)
         {
-            if (manifest.Base is not { } @base) return null;
+            if ((await ManifestAsync(cancel)).Base is not { } @base) return null;
             await InstallBaseAsync(@base, progress, cancel);
         }
         var through = AcoustIdReplay.ReadProgress(root)!.Through!.Value;
-        var wanted = manifest.Days.Where(day => day.Day > through).OrderBy(day => day.Day).ToList();
-        if (wanted.Count > 0 && wanted[0].Day != through.AddDays(1))
-            throw new InvalidDataException($"The published AcoustID data starts again after {through:yyyy-MM-dd}: delete the acoustid folder to start from its base.");
-
-        var own = await OwnDaysAsync(wanted.Count > 0 ? wanted[^1].Day : through, cancel);
-
-        progress?.Invoke(0, own.Count == 0
-            ? $"Downloading {wanted.Count:N0} days of AcoustID's data…"
-            : $"Downloading {wanted.Count:N0} days of AcoustID's data, and {own.Count:N0} more from AcoustID itself…");
-        var files = await GetAsync(wanted.Select(day => (day.File.Path, day.File)).ToList(), "days", cancel);
-        var days = files.Select(path => (IAcoustIdDay)new CondensedDay(path, FingerprintCodec.Default)).ToList();
-        days.AddRange(await GetOwnAsync(own, cancel));
+        var own = await OwnDaysAsync(through, cancel);
+        if (own.Count > 0) progress?.Invoke(0, $"Downloading {own.Count:N0} days from AcoustID, after {through:yyyy-MM-dd}…");
+        var days = await GetOwnAsync(own, cancel);
         var folder = AcoustIdFolder.Build(dataFolder, days, (fraction, message) => progress?.Invoke(0.1 + 0.9 * fraction, message), cancel);
-        foreach (var path in files) File.Delete(path);
         TryDelete(Path.Combine(incoming, "own"));
         return folder;
     }

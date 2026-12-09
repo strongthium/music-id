@@ -253,7 +253,8 @@ included. Not one differs.
 **A day in music-id's own form** (`acoustid-yyyy-MM-dd.day`, see `CondensedDay`) holds every row of the day's six
 tables: 26.3 MB for 2026-12-05 against AcoustID's 68.8 MB (38%), 23.7 MB for 2026-12-04 (39%), 72.1 MB for
 2016-11-02 (39%), 1.74 GB for 2011-09-19 (38%). Replaying it gives the very tables replaying AcoustID's own files
-gives; the tests check that byte for byte.
+gives; the tests check that byte for byte. Days aren't published, though: copies take each day after the base from
+AcoustID itself, and the published base only spares AcoustID's server the almost two decades before it.
 
 **A published base** (`music-id publish`), measured on the same data: the fingerprint archive, copied as it is, 154.1
 GB; the replay's tables, 17.6 GB, stored with Brotli as 5.0 GB (`meta-locations.bin` to 8%, `fingerprints.bin` 25%,

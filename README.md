@@ -59,11 +59,12 @@ music-id about | update        who makes it, the data's licenses, and its newer 
 ```
 
 It builds its data from the downloaded MusicBrainz and AcoustID files: from music-id-fetch's folder, given with
-`--downloads`, or from the data folder's own. AcoustID's data it takes, unless told otherwise, already in music-id's own
-form from Strongthium's published copy: about 198 GB the first time, then a small file a day. A newer MusicBrainz export in that folder is built as soon as it's there,
-beside the data in use, which it replaces once it's finished; a build that fails or is stopped leaves the data in use as
-it was. Until the whole first build has finished, `GET /v1/status` answers with `"ready": false` and how far the build
-has got, and fingerprint lookups answer `503` with the reason.
+`--downloads`, or from the data folder's own. AcoustID's almost two decades of days it takes, unless told otherwise, as
+one base already in music-id's own form, from Strongthium's published copy (about 198 GB, once), and each day after it
+from AcoustID itself. A newer MusicBrainz export in that folder is built as soon as it's there, beside the data in use,
+which it replaces once it's finished; a build that fails or is stopped leaves the data in use as it was. Until the
+whole first build has finished, `GET /v1/status` answers with `"ready": false` and how far the build has got, and
+fingerprint lookups answer `503` with the reason.
 
 ```json
 {
@@ -208,15 +209,15 @@ The data is kept up to date while the server runs; every half hour it looks for 
   come, MusicBrainz is asked for its latest export, and a newer one is downloaded, checked against its `SHA256SUMS` and
   built. When it isn't out yet, it's asked again three hours later. It downloads only into the data folder's own
   downloads: a folder given with `--downloads` is music-id-fetch's to keep up to date, and is only read.
-- **AcoustID:** it takes the AcoustID data in music-id's own form, published by Strongthium with `music-id publish`
-  (or by another copy, given with `--acoustid-from`): a base to start from, then a small file a day, about 38% of
-  AcoustID's own (see [Publishing the AcoustID data](docs/the-data.md#publishing-the-acoustid-data)). A day AcoustID
-  has put out that isn't published there two days later is downloaded from AcoustID itself, so it never falls behind
-  AcoustID. Each day is
-  replayed as it arrives, and the index is patched with it: only what that day changed is looked at, so a day takes
-  seconds, not the hour a whole index takes, and lookups answer exactly as from a whole index. Every two weeks or so the
-  patch is rolled into the index, in about half a minute, in the background. With `--acoustid-from none`, it replays
-  AcoustID's own daily files from the downloads folder instead, the same way.
+- **AcoustID:** the first time, it takes a base in music-id's own form, published by Strongthium with `music-id publish`
+  (or by another copy, given with `--acoustid-from`), so that almost two decades of AcoustID's days don't have to be
+  downloaded and replayed (see [Publishing the AcoustID data](docs/the-data.md#publishing-the-acoustid-data)). Each day
+  after it is downloaded from AcoustID itself once AcoustID puts it out, the day after, and replayed as it arrives, and
+  the index is patched with it: only what that day changed is looked at, so a day takes seconds, not the hour a whole
+  index takes, and lookups answer exactly as from a whole index. Every two weeks or so the patch is rolled into the
+  index, in about half a minute, in the background. A newer base published later isn't downloaded again: the days
+  already bring the data further. With `--acoustid-from none`, it replays AcoustID's own daily files from the downloads
+  folder instead, the same way.
 - Each new build is made beside the data in use and switched to once it's finished. A download or build that fails
   leaves the data in use as it was, and `last_refresh` in `GET /v1/status` says what happened.
 
@@ -256,7 +257,8 @@ Downloads the MusicBrainz and AcoustID data sets into a folder, checks every fil
   `track_fingerprint`, `track_mbid`, `meta` and `track_meta` tables, from 2011-08-19 to the latest day published
   (about 423 GB). About 431 GB and 33,500 files in all, in December 2026. Other MusicBrainz files and AcoustID tables
   can be chosen too. music-id needs AcoustID's own files only with `--acoustid-from none`, or to publish: otherwise
-  `--acoustid none` leaves them out, and music-id takes AcoustID's data from Strongthium's published copy.
+  `--acoustid none` leaves them out: music-id takes a base from Strongthium's published copy, and the days after it
+  from AcoustID itself.
 - **Checked file by file.** MusicBrainz files are checked against the export's `SHA256SUMS`. AcoustID files are checked
   against the size in AcoustID's own list, and by reading the whole gzip, whose CRC-32 and length have to match. A file
   is written as `name.part` and gets its own name only once it has passed, so a file under its own name has been
@@ -332,11 +334,11 @@ What's in the files, and how they're laid out, is written down in [docs/data-not
 
 The songs and names music-id is asked about stay on your machine: it sends them nowhere, and keeps no record of them.
 Its only requests are for the data, to MusicBrainz (`data.metabrainz.org`) on the refresh days, unless music-id-fetch
-keeps its downloads, for its own newer version, to GitHub, once a day, and for the AcoustID data published at
+keeps its downloads, for its own newer version, to GitHub, once a day, and for the AcoustID base published at
 `--acoustid-from` (Strongthium's bucket at OVHcloud, `strongthium-music-id.s3.bhs.io.cloud.ovh.net`, unless another
-address, a folder or `none` is given), once a day, with AcoustID (`data.acoustid.org`) asked for the days that aren't
-published there yet. music-id-fetch asks MusicBrainz and AcoustID for their files. Each says what it is in its `User-Agent`, and nothing about you is sent. See
-[Your data, and what's sent where](docs/your-data.md).
+address, a folder or `none` is given), the first time, and to AcoustID (`data.acoustid.org`) for each new day.
+music-id-fetch asks MusicBrainz and AcoustID for their files. Each says what it is in its `User-Agent`, and nothing
+about you is sent. See [Your data, and what's sent where](docs/your-data.md).
 
 ## Needs
 
