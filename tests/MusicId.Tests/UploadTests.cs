@@ -108,32 +108,73 @@ public sealed class UploadTests
             Assert.Equal(item.Sha256, stored.Sha256);
         }
 
-        // Nothing new: nothing sent. Then a newer base: its files and the manifest; the older base stays in the bucket.
+        Assert.Equal(0, first.Deleted);
+        Assert.True(bucket.PublicReads >= items.Count, "every file was read back without the keys");
+
+        // Nothing new: nothing sent, nothing deleted.
         var again = await upload.RunAsync(published, null, cancel);
         Assert.Equal(new UploadResult(0, items.Count, 0), again);
+
+        // A newer base. While anyone is refused a file of it, its files go up but the older base stays.
+        var olderManifest = bucket.Objects["acoustid/" + PublishManifest.FileName].Bytes;
         AcoustIdFolder.Build(publisher, downloads, null, cancel);
         var newer = AcoustIdPublisher.Publish(publisher, published, null, cancel);
         Assert.Equal(Day1.AddDays(7), newer.Base!.Through);
         Assert.Empty(newer.Days);
-        var renewed = await upload.RunAsync(published, null, cancel);
-        Assert.Equal(1, renewed.Skipped);   // NOTICE.txt is the same, so it isn't sent
-        Assert.Equal(PublishedUpload.Items(published).Count - 1, renewed.Uploaded);
-        Assert.All(bucket.Order.TakeLast(renewed.Uploaded).SkipLast(1), key => Assert.StartsWith("acoustid/base-2011-08-26/", key));
-        Assert.Equal("acoustid/manifest.json", bucket.Order.Last());
+        Assert.Equal(["base-2011-08-26"], Directory.GetDirectories(Path.Combine(published, "acoustid")).Select(Path.GetFileName));
+        var newItems = PublishedUpload.Items(published);
+        var sentBefore = bucket.Order.Count;
+        bucket.Unreadable = newItems[0].Key;
+        var stopped = await Assert.ThrowsAsync<IOException>(() => upload.RunAsync(published, null, cancel));
+        Assert.Contains("nothing older was deleted", stopped.Message);
+        var sent = bucket.Order.Skip(sentBefore).ToList();
+        Assert.Equal(newItems.Count - 1, sent.Count);   // NOTICE.txt is the same, so it isn't sent
+        Assert.All(sent.SkipLast(1), key => Assert.StartsWith("acoustid/base-2011-08-26/", key));
+        Assert.Equal("acoustid/manifest.json", sent.Last());
         Assert.Contains(bucket.Objects.Keys, key => key.StartsWith("acoustid/base-2011-08-24/", StringComparison.Ordinal));
+
+        // Once anyone can read it all, the older base is deleted: the bucket holds just what the manifest names.
+        bucket.Unreadable = null;
+        var olderOnly = items.Select(item => item.Key).Except(newItems.Select(item => item.Key)).Count();
+        Assert.True(olderOnly > 0);
+        var renewed = await upload.RunAsync(published, null, cancel);
+        Assert.Equal(new UploadResult(0, newItems.Count, 0, olderOnly), renewed);
+        Assert.Equal(newItems.Select(item => item.Key).Order(StringComparer.Ordinal), bucket.Objects.Keys.Order(StringComparer.Ordinal));
 
         // A copy, reading the bucket's public files as anyone would.
         var server = new FakeServer();
         foreach (var (key, stored) in bucket.Objects)
             if (stored.Acl == "public-read") server.Files[new Uri(new Uri(Bucket), key).AbsoluteUri] = stored.Bytes;
+        var clock = new FixedClock(new DateTimeOffset(Day1.AddDays(8).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero));
+        var endpoints = new Endpoints(FakeServer.MusicBrainz, FakeServer.AcoustId, Day1);
         var copy = Path.Combine(work.Path, "copy");
         using var anyone = server.Client();
-        var folder = await new AcoustIdSubscription(copy, Bucket, anyone, new Endpoints(FakeServer.MusicBrainz, FakeServer.AcoustId, Day1), new FixedClock(new DateTimeOffset(Day1.AddDays(8).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero))).UpdateAsync(null, cancel);
+        var folder = await new AcoustIdSubscription(copy, Bucket, anyone, endpoints, clock).UpdateAsync(null, cancel);
         Assert.NotNull(folder);
         Assert.Equal(AcoustIdReplay.ReadProgress(AcoustIdFolder.Root(publisher))!.Through, AcoustIdReplay.ReadProgress(AcoustIdFolder.Root(copy))!.Through);
         foreach (var table in new[] { "tracks.bin", "links.bin", "track-tags.bin", "track-meta.bin" })
             Assert.Equal(File.ReadAllBytes(Path.Combine(AcoustIdFolder.Root(publisher), "state", table)),
                 File.ReadAllBytes(Path.Combine(AcoustIdFolder.Root(copy), "state", table)));
+
+        // A copy that read the older manifest just before the newer base replaced it: the older base's files are
+        // gone, so it takes the newer one.
+        var late = Path.Combine(work.Path, "late");
+        using var lateClient = new HttpClient(new OlderManifestFirst(server, new Uri(new Uri(Bucket), "acoustid/" + PublishManifest.FileName), olderManifest));
+        Assert.NotNull(await new AcoustIdSubscription(late, Bucket, lateClient, endpoints, clock).UpdateAsync(null, cancel));
+        Assert.Equal(Day1.AddDays(7), AcoustIdReplay.ReadProgress(AcoustIdFolder.Root(late))!.Through);
+        Assert.Equal(File.ReadAllBytes(Path.Combine(AcoustIdFolder.Root(publisher), "state", "tracks.bin")),
+            File.ReadAllBytes(Path.Combine(AcoustIdFolder.Root(late), "state", "tracks.bin")));
+    }
+
+    /// <summary>Answers the first request for the manifest with an older one, then passes everything on.</summary>
+    sealed class OlderManifestFirst(HttpMessageHandler inner, Uri manifest, byte[] older) : DelegatingHandler(inner)
+    {
+        int asked;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel) =>
+            request.RequestUri == manifest && Interlocked.Increment(ref asked) == 1
+                ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(older) })
+                : base.SendAsync(request, cancel);
     }
 
     [Fact]
@@ -177,17 +218,32 @@ public sealed class UploadTests
         readonly ConcurrentDictionary<string, Upload> pending = new();
         public IReadOnlyDictionary<string, object> Pending => pending.ToDictionary(p => p.Key, p => (object)p.Value);
 
+        /// <summary>A key anyone is refused, as a file sent without its public ACL would be.</summary>
+        public string? Unreadable;
+        public int PublicReads;
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
         {
             var body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(cancel);
+            var uri = request.RequestUri!;
+            var key = Uri.UnescapeDataString(uri.AbsolutePath).TrimStart('/');
+            var query = Query(uri);
+            if (!request.Headers.Contains("Authorization"))
+            {
+                // Anyone: only reads of public files.
+                if ((request.Method != HttpMethod.Get && request.Method != HttpMethod.Head) || query.Count > 0 || key == Unreadable
+                    || !Objects.TryGetValue(key, out var open) || open.Acl != "public-read")
+                    return Xml(HttpStatusCode.Forbidden, "<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>");
+                Interlocked.Increment(ref PublicReads);
+                var read = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(request.Method == HttpMethod.Get ? open.Bytes : []) };
+                read.Content.Headers.ContentLength = open.Bytes.Length;
+                return read;
+            }
             if (!Signed(request, body))
             {
                 Interlocked.Increment(ref BadSignatures);
                 return Xml(HttpStatusCode.Forbidden, "<Error><Code>SignatureDoesNotMatch</Code><Message>The signature doesn't match.</Message></Error>");
             }
-            var uri = request.RequestUri!;
-            var key = Uri.UnescapeDataString(uri.AbsolutePath).TrimStart('/');
-            var query = Query(uri);
             var acl = Header(request, "x-amz-acl");
             var sha = Header(request, PublishedUpload.Sha256Header);
 
@@ -242,6 +298,22 @@ public sealed class UploadTests
                 pending.TryRemove(abort, out _);
                 Interlocked.Increment(ref Aborted);
                 return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
+            if (request.Method == HttpMethod.Delete && query.Count == 0)
+            {
+                Objects.TryRemove(key, out _);
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
+            if (request.Method == HttpMethod.Get && key.Length == 0 && query.GetValueOrDefault("list-type") == "2")
+            {
+                // Two keys a page, so a listing takes more than one.
+                var all = Objects.Keys.Where(k => k.StartsWith(query.GetValueOrDefault("prefix", ""), StringComparison.Ordinal)).Order(StringComparer.Ordinal).ToList();
+                int from = query.TryGetValue("continuation-token", out var token) ? int.Parse(token) : 0;
+                var page = all.Skip(from).Take(2).ToList();
+                bool more = from + page.Count < all.Count;
+                return Xml(HttpStatusCode.OK, "<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">" +
+                    string.Concat(page.Select(k => $"<Contents><Key>{k}</Key></Contents>")) +
+                    $"<IsTruncated>{(more ? "true" : "false")}</IsTruncated>{(more ? $"<NextContinuationToken>{from + page.Count}</NextContinuationToken>" : "")}</ListBucketResult>");
             }
             return new HttpResponseMessage(HttpStatusCode.BadRequest);
         }

@@ -11,8 +11,8 @@ using Strongthium.MusicId.AcoustId;
 
 namespace Strongthium.MusicId.Upload;
 
-/// <summary>What an upload did.</summary>
-public sealed record UploadResult(int Uploaded, int Skipped, long Bytes);
+/// <summary>What an upload did: files sent, files already there, bytes sent, and files of an older set deleted.</summary>
+public sealed record UploadResult(int Uploaded, int Skipped, long Bytes, int Deleted = 0);
 
 /// <summary>
 /// Sends a published set (<see cref="AcoustIdPublisher"/>) to an S3-compatible bucket, for copies of music-id to take
@@ -23,9 +23,11 @@ public sealed record UploadResult(int Uploaded, int Skipped, long Bytes);
 /// <item>each one readable by anyone (<c>public-read</c>), since OVHcloud has no bucket policies: a file is public
 /// only by its own ACL;</item>
 /// <item>a file already there with the same size and SHA-256 (kept in <c>x-amz-meta-sha256</c>) isn't sent again,
-/// so a scheduled run sends only the new days;</item>
+/// so an upload that stopped partway sends only what's left;</item>
 /// <item>files over <see cref="DefaultPartSize"/> (64 MB) in parts, a few at a time, each tried again when the connection fails;
-/// an upload that fails is called off, so no half-sent parts are left to be paid for.</item>
+/// an upload that fails is called off, so no half-sent parts are left to be paid for;</item>
+/// <item>then, once every file is read back as anyone reads it, without the keys, every other file below
+/// <c>acoustid/</c> deleted: a newer base replaces the older one.</item>
 /// </list>
 /// </summary>
 public sealed class PublishedUpload(UploadTarget target, HttpClient http, Func<DateTime>? clock = null, int partSize = PublishedUpload.DefaultPartSize)
@@ -95,7 +97,80 @@ public sealed class PublishedUpload(UploadTarget target, HttpClient http, Func<D
             progress?.Invoke($"{sent / 1e9:0.0} of {total / 1e9:0.0} GB sent, {rate / 1e6:0.0} MB/s");
         }
         progress?.Invoke($"Uploaded {uploaded:N0} files ({sent / 1e9:0.0} GB); {skipped:N0} were there already.");
-        return new UploadResult(uploaded, skipped, sent);
+
+        await ConfirmLiveAsync(items, progress, cancel);
+        var keep = items.Select(item => item.Key).ToHashSet(StringComparer.Ordinal);
+        var older = (await ListAsync(Prefix, cancel)).Where(key => !keep.Contains(key)).ToList();
+        if (older.Count > 0) progress?.Invoke($"Deleting {older.Count:N0} files the manifest no longer names, such as {older[0]}…");
+        foreach (var key in older)
+        {
+            cancel.ThrowIfCancellationRequested();
+            using var _ = await SendAsync(HttpMethod.Delete, key, [], null, null, [], cancel, allowNotFound: true);
+        }
+        if (older.Count > 0) progress?.Invoke($"Deleted {older.Count:N0} files.");
+        return new UploadResult(uploaded, skipped, sent, older.Count);
+    }
+
+    /// <summary>Where the published set is in the bucket: everything below it is the set's own.</summary>
+    public const string Prefix = "acoustid/";
+
+    /// <summary>Reads every file back as a copy of music-id would, without the keys: the manifest whole, the rest by
+    /// their size. Throws when one isn't there for anyone, before anything older is deleted.</summary>
+    async Task ConfirmLiveAsync(List<Item> items, Action<string>? progress, CancellationToken cancel)
+    {
+        progress?.Invoke($"Checking that anyone can read all {items.Count:N0} files…");
+        foreach (var item in items)
+        {
+            bool whole = item.Key == Prefix + PublishManifest.FileName;
+            using var response = await PublicAsync(whole ? HttpMethod.Get : HttpMethod.Head, item.Key, cancel);
+            bool right = response.StatusCode == HttpStatusCode.OK && (whole
+                ? Convert.ToHexStringLower(SHA256.HashData(await response.Content.ReadAsByteArrayAsync(cancel))) == item.Sha256
+                : response.Content.Headers.ContentLength == item.Bytes);
+            if (!right)
+                throw new IOException($"{item.Key} can't be read by anyone as it was sent ({(int)response.StatusCode} {response.ReasonPhrase}), so nothing older was deleted.");
+        }
+    }
+
+    /// <summary>A request as anyone sends it, unsigned, tried again when the connection fails or the bucket is busy.</summary>
+    async Task<HttpResponseMessage> PublicAsync(HttpMethod method, string key, CancellationToken cancel)
+    {
+        var uri = new Uri($"{address.Scheme}://{address.Authority}{S3Signer.EncodePath(Uri.UnescapeDataString(address.AbsolutePath) + key)}");
+        for (int attempt = 1; ; attempt++)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            timeout.CancelAfter(RequestTimeout);
+            try
+            {
+                using var request = new HttpRequestMessage(method, uri);
+                var response = await http.SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token);
+                if ((int)response.StatusCode < 500 || attempt >= Tries) return response;
+                response.Dispose();
+            }
+            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException && !cancel.IsCancellationRequested && attempt < Tries)
+            {
+            }
+            await Task.Delay(TimeSpan.FromSeconds(Math.Pow(2, attempt)), cancel);
+        }
+    }
+
+    /// <summary>Every key in the bucket below <paramref name="prefix"/>.</summary>
+    async Task<List<string>> ListAsync(string prefix, CancellationToken cancel)
+    {
+        var keys = new List<string>();
+        string? next = null;
+        do
+        {
+            var query = new List<KeyValuePair<string, string>> { new("list-type", "2"), new("prefix", prefix) };
+            if (next is not null) query.Add(new("continuation-token", next));
+            using var response = await SendAsync(HttpMethod.Get, "", query, null, null, [], cancel);
+            var listing = XDocument.Parse(await response.Content.ReadAsStringAsync(cancel));
+            IEnumerable<XElement> Named(XContainer parent, string name) => parent.Descendants().Where(e => e.Name.LocalName == name);
+            keys.AddRange(Named(listing, "Contents").SelectMany(contents => Named(contents, "Key")).Select(key => key.Value));
+            next = Named(listing, "IsTruncated").FirstOrDefault()?.Value == "true"
+                ? Named(listing, "NextContinuationToken").FirstOrDefault()?.Value ?? throw new IOException("The bucket's listing went on with no way to read the rest.")
+                : null;
+        } while (next is not null);
+        return keys;
     }
 
     /// <summary>Whether the bucket has the file already, the same size and SHA-256.</summary>

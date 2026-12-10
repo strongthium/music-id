@@ -76,7 +76,18 @@ public sealed class AcoustIdSubscription(string dataFolder, string source, HttpC
         if (AcoustIdReplay.ReadProgress(root) is null)
         {
             if ((await ManifestAsync(cancel)).Base is not { } @base) return null;
-            await InstallBaseAsync(@base, progress, cancel);
+            try
+            {
+                await InstallBaseAsync(@base, progress, cancel);
+            }
+            catch (IOException) when (!cancel.IsCancellationRequested)
+            {
+                // A newer base replaces the older one in the bucket: when it did so during the download, the older
+                // base's files are gone, and the newer one is what's there to take.
+                if ((await ManifestAsync(cancel)).Base is not { } newer || newer.Through == @base.Through) throw;
+                TryDelete(Path.Combine(incoming, "base"));
+                await InstallBaseAsync(newer, progress, cancel);
+            }
         }
         var through = AcoustIdReplay.ReadProgress(root)!.Through!.Value;
         var own = await OwnDaysAsync(through, cancel);

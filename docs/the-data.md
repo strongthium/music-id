@@ -101,11 +101,12 @@ music-id publish D:\published
 It writes `acoustid/` into the folder: a base (the replay's tables, every fingerprint, the submitted tags, and the
 index, rolled in so it's as of the same day), as of the last day replayed. `manifest.json` lists every file with its
 size and SHA-256, and `NOTICE.txt` the credit AcoustID's license asks for. Run again later, every couple of months or
-so, it writes a newer base beside the older one, unless the one there is already as of the same day. Days aren't
+so, it writes a newer base in place of the older one, unless the one there is already as of the same day. Days aren't
 published: copies take them from AcoustID. It needs music-id stopped on that data folder. The folder is files and
 nothing else, so it can be put anywhere to download from. `music-id upload` sends it to an S3-compatible bucket, only
-what's new each time, and `music-id publish D:\published --upload` does both, for a schedule. The bucket's address and
-keys go in `upload.json`, a file of their own. See [upload](command-line.md#upload).
+what's new each time, and once anyone can read all of it there, deletes the older base, so the bucket holds just what
+the manifest names. `music-id publish D:\published --upload` does both, for a schedule. The bucket's address and keys go
+in `upload.json`, a file of their own. See [upload](command-line.md#upload).
 
 Strongthium publishes it to `https://strongthium-music-id.s3.bhs.io.cloud.ovh.net/`, which is where every copy takes it
 from unless told otherwise. Another copy, given `--acoustid-from https://example.org/music-id/` (where the folder is), or
@@ -113,7 +114,7 @@ the folder itself, downloads the base the first time, checks every file against 
 day after the base it downloads from AcoustID itself, once AcoustID has put it out (the day after, UTC) with every
 table, replays it as a copy that replayed every day would, and patches its index the same way. It answers exactly as a
 copy that replayed every day. A newer base published later isn't downloaded by a copy that has started: its days
-already bring it as far.
+already bring it as far. A copy still downloading the older base when the newer one replaces it takes the newer one.
 
 The data stays under AcoustID's license, CC BY-SA 3.0 (the links to MusicBrainz under CC0): it can be shared, also
 commercially, with the credit, under the same license, and without anything that stops people from downloading it.

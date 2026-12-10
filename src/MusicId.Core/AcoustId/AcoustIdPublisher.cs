@@ -74,6 +74,18 @@ public static class AcoustIdPublisher
         File.WriteAllText(Path.Combine(folder, "NOTICE.txt"), PublishManifest.CreditText + Environment.NewLine);
         File.WriteAllText(manifestPath + ".new", JsonSerializer.Serialize(written, AcoustIdReplay.Json.Options));
         File.Move(manifestPath + ".new", manifestPath, overwrite: true);
+
+        // The newer base replaces the older one, now the manifest names it. A hard-linked archive file deleted here is
+        // only the link: the data folder's own file stays.
+        foreach (var older in Directory.EnumerateDirectories(folder))
+        {
+            var name = Path.GetFileName(older);
+            if (name != $"base-{through:yyyy-MM-dd}" && (name.StartsWith("base-", StringComparison.Ordinal) || name == "days"))
+            {
+                progress?.Invoke($"Deleting the older {name}…");
+                Directory.Delete(older, recursive: true);
+            }
+        }
         return written;
     }
 

@@ -22,12 +22,12 @@ const string Usage = """
                          newer, then stops
       publish            writes a base of the AcoustID data in music-id's own form into <folder>, as of the
                          last day replayed, for other copies to start from (--acoustid-from); they take each
-                         day after it from AcoustID. Needs music-id stopped. With --upload, uploads what's
-                         new afterwards
+                         day after it from AcoustID. A newer base replaces the older one. Needs music-id
+                         stopped. With --upload, uploads what's new afterwards
       upload             sends the files of <folder> that the bucket doesn't have yet, each readable by
-                         anyone, the manifest last. The bucket's address and keys are in upload.json in the
-                         data folder, or the file --upload-settings names; --write-upload-settings writes an
-                         empty one to fill in
+                         anyone, the manifest last; once anyone can read them all, deletes the older base.
+                         The bucket's address and keys are in upload.json in the data folder, or the file
+                         --upload-settings names; --write-upload-settings writes an empty one to fill in
       service install    sets music-id up as a service that starts with the machine, with the settings given
                          saved in its music-id.json: systemd on Linux (as root), a Windows service (as an
                          administrator)

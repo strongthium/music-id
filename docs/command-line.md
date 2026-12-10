@@ -105,10 +105,11 @@ music-id publish <folder> [--upload] [--upload-settings <file>] [settings]
 
 Writes a base of the AcoustID data in music-id's own form into `<folder>/acoustid/`, as of the last day replayed, for
 other copies to start from with `--acoustid-from`; they take each day after it from AcoustID itself. When the base there
-is already as of that day, nothing is written. An older base's folder is left where it is, for a copy still
-downloading it. music-id has to be stopped on that data folder, so the data stays still. On the same drive as the data
-folder, the fingerprint archive isn't copied: each of its files is a hard link to the data folder's, so it takes no room
-and no time. See [Publishing the AcoustID data](the-data.md#publishing-the-acoustid-data).
+is already as of that day, nothing is written. A newer base replaces the older one: once the manifest names it, the
+older base's folder is deleted. music-id has to be stopped on that data folder, so the data stays still. On the same
+drive as the data folder, the fingerprint archive isn't copied: each of its files is a hard link to the data folder's,
+so it takes no room and no time, and deleting an older base deletes only those links. See
+[Publishing the AcoustID data](the-data.md#publishing-the-acoustid-data).
 
 ```
 Published into D:\published: the base through 2026-12-05 (197.8 GB).
@@ -127,9 +128,14 @@ Sends the files `publish` wrote in `<folder>` to an S3-compatible bucket, such a
 copies take them from with `--acoustid-from <the bucket's address>`. Each file goes up readable by anyone
 (`public-read`), since that's how a file is made public where a bucket has no policies of its own. The manifest goes up
 last, so it never names a file that isn't there yet. A file the bucket has already, the same size and SHA-256, isn't
-sent again. A newer base is in a folder of its own, so it goes up whole, and the older one stays in the bucket until
-it's deleted there. Files over 64 MB go up in parts, four at a time; a part that fails is tried again, and an upload
-that can't finish is called off, so no half-sent parts are left in the bucket.
+sent again. Files over 64 MB go up in parts, four at a time; a part that fails is tried again, and an upload that can't
+finish is called off, so no half-sent parts are left in the bucket.
+
+A newer base is in a folder of its own, so it goes up whole, and then replaces the older one. Once everything is up,
+each file is read back as anyone reads it, without the keys: the manifest whole, the rest by their size. Only when every
+one is there for anyone are the other files below `acoustid/` deleted, so the bucket holds just what the manifest
+names. If a file can't be read back, nothing is deleted, and the next `upload` checks again. A copy that was still
+downloading the older base when it went takes the newer one instead.
 
 The bucket's address and keys are never in `music-id.json` or given on the command line. They're in a file of their
 own: `upload.json` in the data folder, or the file `--upload-settings` names. `--write-upload-settings` writes an empty
@@ -154,9 +160,12 @@ Nothing has to be typed while it runs, so it can run on a schedule, such as ever
 `music-id publish D:\published --upload`. Keep the file where only that account can read it.
 
 ```
-Uploading acoustid/base-2026-12-05/state/tracks.bin.br (1.39 GB)…
-1.4 of 197.8 GB sent, 28.6 MB/s
-Uploaded 79 files (197.8 GB); 0 were there already.
+Uploading acoustid/base-2027-02-01/state/tracks.bin.br (1.41 GB)…
+1.4 of 201.3 GB sent, 28.6 MB/s
+Uploaded 78 files (201.3 GB); 1 were there already.
+Checking that anyone can read all 79 files…
+Deleting 77 files the manifest no longer names, such as acoustid/base-2026-12-05/archive/fp-00001.dat…
+Deleted 77 files.
 ```
 
 ## What it returns
