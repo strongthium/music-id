@@ -15,6 +15,8 @@ music-id is an HTTP API, JSON in and out, and nothing else: no web pages. It ans
 | [`POST /v1/refresh`](status.md#post-v1refresh) | refreshes the data now | it's running |
 | [`POST /v1/lookup`](lookup.md) | finds a song by its acoustic fingerprint | both data sets are built: it's ready |
 | [`POST /v1/search`](search.md) | finds a song by its artist, title and album | the MusicBrainz data is built |
+| [`GET /v1/disc/{discid}`](discs.md) | finds a CD's releases by its disc ID | the MusicBrainz data is built |
+| [`POST /v1/disc`](discs.md#post-v1disc) | finds a CD's releases by its table of contents | the MusicBrainz data is built |
 | [`GET /v1/recording/{mbid}`](recordings-and-releases.md) | a recording, and the releases it's on | the MusicBrainz data is built |
 | [`GET /v1/release/{mbid}`](recordings-and-releases.md#get-v1releasembid) | a release, with its whole track list | the MusicBrainz data is built |
 

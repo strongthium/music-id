@@ -183,6 +183,21 @@ recording and release objects:
 - A request that can't be answered is `400`, saying why. Searches answer as soon as the MusicBrainz data is built;
   lookups once AcoustID's is too, and `503` until then.
 
+### Discs
+
+A CD ripper can find a disc from the disc alone. `GET /v1/disc/{discid}` takes its MusicBrainz disc ID, and
+`POST /v1/disc` its table of contents (the first and last track, the lead-out, and where each track starts, in
+sectors), from which music-id makes the disc ID:
+
+```json
+{ "toc": [1, 2, 31200, 150, 16200] }
+```
+
+Both answer with the releases MusicBrainz ties the disc ID to, the most likely first, each with its whole track list
+and, in `medium`, which of its discs this is. When MusicBrainz doesn't have the disc ID, a table of contents finds the
+CD discs whose tracks are the same lengths, within 3 seconds each, as `by: "toc"` results. They answer once the
+MusicBrainz data is built. See [Discs](docs/discs.md).
+
 ### Settings
 
 They're in `music-id.json` in the data folder, under the same names as the switches; a switch wins over the file for

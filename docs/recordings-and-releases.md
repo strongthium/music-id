@@ -140,7 +140,7 @@ that one, with its own MBID, so the `mbid` in the answer can differ from the one
 
 The credit as it's written is each `name` followed by its `join`: `Ada Band feat. Bea Singer`.
 
-← [Search](search.md) · [Contents](README.md) · [music-id-fetch](music-id-fetch.md) →
+← [Discs](discs.md) · [Contents](README.md) · [music-id-fetch](music-id-fetch.md) →
 
 <!-- strongthium-links -->
 

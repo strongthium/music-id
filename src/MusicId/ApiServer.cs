@@ -108,6 +108,16 @@ internal static class ApiServer
                     if (!Allowed(context, "POST")) await NotAllowedAsync(context, "POST");
                     else await AnswerAsync(context, state, lookup: path == "/v1/lookup");
                     return;
+                case "/v1/disc":
+                    if (!Allowed(context, "POST")) await NotAllowedAsync(context, "POST");
+                    else await DiscAsync(context, state, discId: null);
+                    return;
+            }
+            if (path.StartsWith("/v1/disc/", StringComparison.Ordinal))
+            {
+                if (!Allowed(context, "GET")) await NotAllowedAsync(context, "GET");
+                else await DiscAsync(context, state, discId: path["/v1/disc/".Length..]);
+                return;
             }
             foreach (var prefix in (string[])["/v1/recording/", "/v1/release/"])
             {
@@ -143,29 +153,7 @@ internal static class ApiServer
             return;
         }
 
-        JsonElement body;
-        try
-        {
-            using var document = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted);
-            body = document.RootElement.Clone();
-        }
-        catch (JsonException exception)
-        {
-            await WriteAsync(context, StatusCodes.Status400BadRequest, new Api.Failure($"the request isn't JSON: {exception.Message}"));
-            return;
-        }
-        catch (BadHttpRequestException exception)
-        {
-            await WriteAsync(context, exception.StatusCode, new Api.Failure(exception.StatusCode == StatusCodes.Status413PayloadTooLarge
-                ? $"the request is too big: at most {MaxRequestBytes / 1024} KB"
-                : $"the request couldn't be read: {exception.Message}"));
-            return;
-        }
-        if (body.ValueKind != JsonValueKind.Object)
-        {
-            await WriteAsync(context, StatusCodes.Status400BadRequest, new Api.Failure("the request is a JSON object, such as {\"title\": \"...\"}"));
-            return;
-        }
+        if (await ReadBodyAsync(context) is not { } body) return;
 
         Lookups.LookupRequest? lookupRequest = null;
         Lookups.SearchRequest? searchRequest = null;
@@ -202,6 +190,70 @@ internal static class ApiServer
             {
                 acoustId.Release();
             }
+        }
+        finally
+        {
+            store.Release();
+        }
+    }
+
+    /// <summary>The request's JSON object; null once an error saying what's wrong with it has been answered.</summary>
+    private static async Task<JsonElement?> ReadBodyAsync(HttpContext context)
+    {
+        JsonElement body;
+        try
+        {
+            using var document = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted);
+            body = document.RootElement.Clone();
+        }
+        catch (JsonException exception)
+        {
+            await WriteAsync(context, StatusCodes.Status400BadRequest, new Api.Failure($"the request isn't JSON: {exception.Message}"));
+            return null;
+        }
+        catch (BadHttpRequestException exception)
+        {
+            await WriteAsync(context, exception.StatusCode, new Api.Failure(exception.StatusCode == StatusCodes.Status413PayloadTooLarge
+                ? $"the request is too big: at most {MaxRequestBytes / 1024} KB"
+                : $"the request couldn't be read: {exception.Message}"));
+            return null;
+        }
+        if (body.ValueKind != JsonValueKind.Object)
+        {
+            await WriteAsync(context, StatusCodes.Status400BadRequest, new Api.Failure("the request is a JSON object, such as {\"title\": \"...\"}"));
+            return null;
+        }
+        return body;
+    }
+
+    /// <summary>A disc by its disc ID (<c>GET /v1/disc/{discid}</c>) or its table of contents (<c>POST /v1/disc</c>),
+    /// once the MusicBrainz data is built, as the recording and release answers are.</summary>
+    private static async Task DiscAsync(HttpContext context, ServerState state, string? discId)
+    {
+        if (state.MusicBrainz is null)
+        {
+            await NotReadyAsync(context, state.Data);
+            return;
+        }
+        Discs.DiscRequest? request;
+        string? problem;
+        if (discId is not null) problem = Discs.ReadDiscId(discId, context.Request.Query, out request);
+        else if (await ReadBodyAsync(context) is { } body) problem = Discs.ReadToc(body, out request);
+        else return;
+        if (problem is not null)
+        {
+            await WriteAsync(context, StatusCodes.Status400BadRequest, new Api.Failure(problem));
+            return;
+        }
+        var store = Acquire(() => state.MusicBrainz, store => store.TryAcquire());
+        if (store is null)
+        {
+            await NotReadyAsync(context, state.Data);
+            return;
+        }
+        try
+        {
+            await WriteAsync(context, StatusCodes.Status200OK, Discs.Find(store, request!));
         }
         finally
         {

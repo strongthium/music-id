@@ -84,10 +84,6 @@ internal static class Answers
     /// then albums; at most <paramref name="limit"/>, each with the medium and track it's on.</summary>
     public static IReadOnlyList<Release> ReleasesOf(MusicBrainzStore store, int recording, bool genres, bool covers, int limit)
     {
-        var official = (byte)Math.Max(0, store.Manifest.Statuses.IndexOf("official"));
-        var album = (byte)Math.Max(0, store.Manifest.PrimaryTypes.IndexOf("album"));
-        var compilationBit = store.Manifest.SecondaryTypes.IndexOf("compilation") is var c and > 0 ? 1u << (c - 1) : 0u;
-
         // One track for each release: its first.
         var seen = new Dictionary<uint, uint>();
         foreach (var track in store.TracksOf(recording))
@@ -95,24 +91,36 @@ internal static class Answers
             var release = store.Medium(store.Track(track).Medium).Release;
             if (!seen.TryGetValue(release, out var kept) || track < kept) seen[release] = track;
         }
+        var rank = Ranking(store);
         return [.. seen
-            .Select(pair =>
-            {
-                ref readonly var release = ref store.Release((int)pair.Key);
-                var group = release.Group == uint.MaxValue ? default : store.Group((int)release.Group);
-                return (Release: pair.Key, Track: pair.Value,
-                    Key: (Official: release.Status == official && official != 0 ? 0 : 1,
-                          Compilation: (group.Secondary & compilationBit) != 0 ? 1 : 0,
-                          Date: release.Date == 0 ? uint.MaxValue : release.Date,
-                          Album: group.Primary == album && album != 0 ? 0 : 1));
-            })
+            .Select(pair => (Release: pair.Key, Track: pair.Value, Key: rank(pair.Key)))
             .OrderBy(item => item.Key)
             .ThenBy(item => item.Release)
             .Take(limit)
             .Select(item => ReleaseOf(store, (int)item.Release, item.Track, genres, covers, wholeTrackList: false))];
     }
 
-    public static Release ReleaseOf(MusicBrainzStore store, int index, uint? track, bool genres, bool covers, bool wholeTrackList)
+    /// <summary>How likely a release is to be the one meant, as a key to sort by, smallest first: official, then not a
+    /// compilation, then earliest, then albums.</summary>
+    public static Func<uint, (int Official, int Compilation, uint Date, int Album)> Ranking(MusicBrainzStore store)
+    {
+        var official = (byte)Math.Max(0, store.Manifest.Statuses.IndexOf("official"));
+        var album = (byte)Math.Max(0, store.Manifest.PrimaryTypes.IndexOf("album"));
+        var compilationBit = store.Manifest.SecondaryTypes.IndexOf("compilation") is var c and > 0 ? 1u << (c - 1) : 0u;
+        return index =>
+        {
+            ref readonly var release = ref store.Release((int)index);
+            var group = release.Group == uint.MaxValue ? default : store.Group((int)release.Group);
+            return (release.Status == official && official != 0 ? 0 : 1,
+                (group.Secondary & compilationBit) != 0 ? 1 : 0,
+                release.Date == 0 ? uint.MaxValue : release.Date,
+                group.Primary == album && album != 0 ? 0 : 1);
+        };
+    }
+
+    /// <summary>A release. With <paramref name="track"/>, the medium and track it's on; with <paramref name="medium"/>
+    /// instead, that medium alone (a disc found by its disc ID).</summary>
+    public static Release ReleaseOf(MusicBrainzStore store, int index, uint? track, bool genres, bool covers, bool wholeTrackList, long? medium = null)
     {
         ref readonly var record = ref store.Release(index);
         var mbid = store.ReleaseMbid(index).ToString();
@@ -126,12 +134,12 @@ internal static class Answers
             if (genres) groupGenres = GenresOf(store, store.GroupGenres((int)record.Group));
         }
 
-        Medium? medium = null;
+        Medium? onMedium = medium is { } m0 ? MediumOf(store, m0, record.MediumCount, null) : null;
         Track? on = null;
         if (track is { } t)
         {
             ref readonly var tr = ref store.Track(t);
-            medium = MediumOf(store, tr.Medium, record.MediumCount, null);
+            onMedium = MediumOf(store, tr.Medium, record.MediumCount, null);
             on = new Track((int)tr.Position, store.TextOrNull(tr.Number), store.TextOrNull(tr.Name), tr.Length == 0 ? null : tr.Length, store.TrackMbid(t).ToString(), ArtistsOf(store, tr.Credit));
         }
         List<Medium>? media = null;
@@ -166,7 +174,7 @@ internal static class Answers
             store.TextOrNull(record.Label),
             store.TextOrNull(record.Catalog),
             store.TextOrNull(record.Barcode),
-            medium,
+            onMedium,
             on,
             CoverOf(store, record, mbid, group?.Mbid, covers),
             groupGenres,

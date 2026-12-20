@@ -1,7 +1,7 @@
 namespace Strongthium.MusicId;
 
 /// <summary>The MusicBrainz data being answered from.</summary>
-public sealed record MusicBrainzData(string Export, long Recordings, long Releases);
+public sealed record MusicBrainzData(string Export, long Recordings, long Releases, long? DiscIds = null);
 
 /// <summary>The AcoustID data being answered from: the days replayed, through <see cref="Through"/>.</summary>
 public sealed record AcoustIdData(DateOnly Through, long Fingerprints);

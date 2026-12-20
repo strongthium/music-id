@@ -129,12 +129,40 @@ public struct GenreLink
     public ushort Count;       // votes, at most 65,535
 }
 
+/// <summary>A disc ID and a medium MusicBrainz ties it to, in discs.bin, sorted by disc ID: one disc ID can be on the
+/// mediums of several releases (pressings, countries).</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
+public struct DiscEntry : IComparable<DiscEntry>
+{
+    public ulong Hi;
+    public ulong Mid;
+    public uint Lo;
+    public uint Medium;
+
+    public readonly int CompareTo(DiscEntry other) =>
+        Hi != other.Hi ? Hi.CompareTo(other.Hi) : Mid != other.Mid ? Mid.CompareTo(other.Mid) : Lo != other.Lo ? Lo.CompareTo(other.Lo) : Medium.CompareTo(other.Medium);
+}
+
+/// <summary>A CD medium whose audio tracks' lengths are all known, in toc-index.bin, sorted by how many audio tracks it
+/// has and then their total length: what finds a disc by its table of contents when its disc ID isn't in MusicBrainz.</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
+public struct TocEntry : IComparable<TocEntry>
+{
+    public uint Tracks;        // audio tracks: data tracks aren't counted, as a disc ID doesn't count them
+    public uint Length;        // milliseconds, of the audio tracks together
+    public uint Medium;
+
+    public readonly int CompareTo(TocEntry other) =>
+        Tracks != other.Tracks ? Tracks.CompareTo(other.Tracks) : Length != other.Length ? Length.CompareTo(other.Length) : Medium.CompareTo(other.Medium);
+}
+
 /// <summary>What a MusicBrainz build holds, written last, so a folder without one isn't a finished build.</summary>
 public sealed class Manifest
 {
     // 2: tagging fields (ISRCs, sort names, language, script, disc titles, track MBIDs and artists). 3: the search files.
-    // 4: front covers, from the Cover Art Archive's index (ReleaseRecord.Flags).
-    public const int CurrentFormat = 4;
+    // 4: front covers, from the Cover Art Archive's index (ReleaseRecord.Flags). 5: disc IDs (discs.bin) and the
+    // track-length index (toc-index.bin).
+    public const int CurrentFormat = 5;
     public const string FileName = "manifest.json";
 
     public int FormatVersion { get; set; } = CurrentFormat;
@@ -151,6 +179,10 @@ public sealed class Manifest
     /// <summary>Whether the Cover Art Archive's index was read, so that each release says whether it has a front cover.</summary>
     public bool Covers { get; set; }
     public long FrontCovers { get; set; }
+    /// <summary>The disc IDs' links to mediums (discs.bin), and the CD mediums that can be found by track lengths
+    /// (toc-index.bin).</summary>
+    public long DiscIds { get; set; }
+    public long TocMediums { get; set; }
     public List<string> Statuses { get; set; } = [];
     public List<string> PrimaryTypes { get; set; } = [];
     public List<string> SecondaryTypes { get; set; } = [];

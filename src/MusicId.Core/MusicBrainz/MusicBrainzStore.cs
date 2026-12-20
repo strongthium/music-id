@@ -90,6 +90,8 @@ public sealed class MusicBrainzStore : IDisposable
     private readonly MappedArray<SearchEntry> searchTitleArtists;
     private readonly MappedArray<SearchEntry> searchAlbums;
     private readonly MappedArray<SearchEntry> searchAlbumArtists;
+    private readonly MappedArray<DiscEntry> discs;
+    private readonly MappedArray<TocEntry> tocIndex;
     private readonly List<IDisposable> files = [];
 
     public MusicBrainzStore(string folder)
@@ -126,6 +128,8 @@ public sealed class MusicBrainzStore : IDisposable
             searchTitleArtists = Open<SearchEntry>(SearchFiles.TitleArtists);
             searchAlbums = Open<SearchEntry>(SearchFiles.Albums);
             searchAlbumArtists = Open<SearchEntry>(SearchFiles.AlbumArtists);
+            discs = Open<DiscEntry>("discs.bin");
+            tocIndex = Open<TocEntry>("toc-index.bin");
         }
         catch
         {
@@ -220,6 +224,53 @@ public sealed class MusicBrainzStore : IDisposable
             else high = mid - 1;
         }
         return -1;
+    }
+
+    // ---- Discs ----
+
+    /// <summary>The mediums MusicBrainz ties a disc ID to, in medium order.</summary>
+    public ReadOnlySpan<DiscEntry> MediumsWithDisc(DiscKey key)
+    {
+        static int Compare(in DiscEntry entry, DiscKey key) =>
+            entry.Hi != key.Hi ? entry.Hi.CompareTo(key.Hi) : entry.Mid != key.Mid ? entry.Mid.CompareTo(key.Mid) : entry.Lo.CompareTo(key.Lo);
+        long low = 0, high = discs.Length;
+        while (low < high)
+        {
+            var mid = low + ((high - low) >> 1);
+            if (Compare(discs[mid], key) < 0) low = mid + 1;
+            else high = mid;
+        }
+        var start = low;
+        high = discs.Length;
+        while (low < high)
+        {
+            var mid = low + ((high - low) >> 1);
+            if (Compare(discs[mid], key) <= 0) low = mid + 1;
+            else high = mid;
+        }
+        return low == start ? [] : discs.Slice(start, (int)Math.Min(low - start, int.MaxValue));
+    }
+
+    /// <summary>The CD mediums with this many audio tracks whose total length, in milliseconds, is from
+    /// <paramref name="least"/> to <paramref name="most"/>.</summary>
+    public ReadOnlySpan<TocEntry> MediumsOfLength(uint tracks, uint least, uint most)
+    {
+        long Bound(uint length, bool after)
+        {
+            long low = 0, high = tocIndex.Length;
+            while (low < high)
+            {
+                var mid = low + ((high - low) >> 1);
+                ref readonly var entry = ref tocIndex[mid];
+                var before = entry.Tracks != tracks ? entry.Tracks < tracks : after ? entry.Length <= length : entry.Length < length;
+                if (before) low = mid + 1;
+                else high = mid;
+            }
+            return low;
+        }
+        var start = Bound(least, after: false);
+        var end = Bound(most, after: true);
+        return end <= start ? [] : tocIndex.Slice(start, (int)Math.Min(end - start, int.MaxValue));
     }
 
     // ---- Text search ----

@@ -35,6 +35,7 @@ curl -d '{"fingerprint":"AQAD…","duration":215}' http://127.0.0.1:7845/v1/look
 - [Status and refresh](status.md): `GET /v1/status`, and `POST /v1/refresh`.
 - [Lookup](lookup.md): `POST /v1/lookup`, finding a song by its fingerprint.
 - [Search](search.md): `POST /v1/search`, finding a song by its artist, title and album.
+- [Discs](discs.md): `GET /v1/disc` and `POST /v1/disc`, finding a CD by its disc ID or its table of contents.
 - [Recordings and releases](recordings-and-releases.md): `GET /v1/recording` and `GET /v1/release`, and every field of
   the recording and release objects all the answers share.
 

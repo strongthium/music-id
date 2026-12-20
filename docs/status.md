@@ -36,7 +36,7 @@ before there's any data, and `music-id status` says the same in words.
 |---|---|
 | `version` | the version of music-id answering |
 | `ready` | `true` once both the MusicBrainz and the AcoustID data are built, so that every request answers. It stays `true` while newer data is built |
-| `data.musicbrainz` | the MusicBrainz build in use: its export's name (the time MusicBrainz made it, UTC), and how many recordings and releases it has. Left out until it's built |
+| `data.musicbrainz` | the MusicBrainz build in use: its export's name (the time MusicBrainz made it, UTC), how many recordings and releases it has, and in `disc_ids` how many links from disc IDs to discs it has for [disc lookups](discs.md). Left out until it's built |
 | `data.acoustid` | the AcoustID index in use, with its patch: the last day of AcoustID's they have, and how many fingerprints they search. Left out until it's built |
 | `data.built` | when the MusicBrainz build in use was made |
 | `data.refreshing` | `true` while newer data is downloaded or built, beside the data in use, which goes on answering |

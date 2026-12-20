@@ -25,7 +25,8 @@ internal static class Api
 
     public sealed record BuildAnswer(string Stage, string Message, double? Percent);
 
-    public sealed record MusicBrainzAnswer(string Export, long Recordings, long Releases);
+    /// <summary><see cref="DiscIds"/>: how many disc IDs the disc lookups know; left out by a music-id without them.</summary>
+    public sealed record MusicBrainzAnswer(string Export, long Recordings, long Releases, long? DiscIds = null);
 
     public sealed record AcoustIdAnswer(string Through, long Fingerprints);
 
@@ -49,7 +50,7 @@ internal static class Api
             Updater.RunningVersion.ToString(4),
             data.Ready,
             new DataAnswer(
-                data.MusicBrainz is { } mb ? new MusicBrainzAnswer(mb.Export, mb.Recordings, mb.Releases) : null,
+                data.MusicBrainz is { } mb ? new MusicBrainzAnswer(mb.Export, mb.Recordings, mb.Releases, mb.DiscIds) : null,
                 data.AcoustId is { } acoustId ? new AcoustIdAnswer(acoustId.Through.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), acoustId.Fingerprints) : null,
                 Time(data.Built),
                 data.Refreshing,

@@ -81,7 +81,7 @@ what's wrong:
 { "error": "give a title or an album (an artist alone is too little to go on)" }
 ```
 
-← [Lookup](lookup.md) · [Contents](README.md) · [Recordings and releases](recordings-and-releases.md) →
+← [Lookup](lookup.md) · [Contents](README.md) · [Discs](discs.md) →
 
 <!-- strongthium-links -->
 

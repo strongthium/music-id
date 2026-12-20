@@ -96,7 +96,9 @@ Core dump (`mbdump.tar.bz2`, CC0). Columns music-id reads are in **bold**.
 | `release_group_secondary_type_join` | **release_group**, **secondary_type**, created |
 | `medium` | **id**, **release**, **position**, **format**, **name**, edits_pending, last_updated, **track_count**, gid |
 | `medium_format` | **id**, **name**, parent, child_order, year, has_discids, description, gid |
-| `track` | id, **gid**, **recording**, **medium**, **position**, **number**, **name**, **artist_credit**, **length**, edits_pending, last_updated, is_data_track |
+| `track` | id, **gid**, **recording**, **medium**, **position**, **number**, **name**, **artist_credit**, **length**, edits_pending, last_updated, **is_data_track** |
+| `cdtoc` | **id**, **discid**, freedb_id, track_count, leadout_offset, track_offset (an array, `{150,16200}`), created |
+| `medium_cdtoc` | id, **medium**, **cdtoc**, edits_pending, last_updated |
 | `genre` | id, gid, **name**, comment, edits_pending, last_updated |
 | `isrc` | id, **recording**, **isrc**, source, edits_pending, created |
 | `language` | **id**, **iso_code_2t**, iso_code_2b, iso_code_1, name, frequency, **iso_code_3** |

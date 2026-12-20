@@ -77,6 +77,9 @@ public sealed class MusicBrainzBuilder
     private readonly List<string> genres = [];
     private readonly Column<(long Id, int Release)> coverRows = new();
     private readonly Column<(long Id, int Type)> coverTypes = new();
+    private readonly IdMap cdtocs = new();
+    private readonly Column<DiscKey> cdtocKeys = new();
+    private readonly Column<(int Medium, int Cdtoc)> mediumCdtocs = new();
     private int frontType = -1;
     private bool coversRead;
 
@@ -87,7 +90,7 @@ public sealed class MusicBrainzBuilder
     private record struct RawRedirect(Gid Gid, int NewId);
     private record struct RawEvent(int Release, int Country, uint Date);
     private record struct RawLabel(int Release, int Label, uint Catalog);
-    private record struct RawTrack(int Recording, int Medium, int Position, uint Number, uint Name, int Length, int Credit);
+    private record struct RawTrack(int Recording, int Medium, int Position, uint Number, uint Name, int Length, int Credit, bool Data);
     private record struct RawTag(int Entity, int Tag, int Count);
 
     // ---- Reading ----
@@ -103,6 +106,12 @@ public sealed class MusicBrainzBuilder
             artistSorts.Add(pool.Add(r.Text(3)));
         }),
         ["mbdump/artist_credit"] = (1, r => credits.Add(r.Int(0))),
+        // A disc ID that can't be read is kept as none, so that its row's id still has a place.
+        ["mbdump/cdtoc"] = (2, r =>
+        {
+            cdtocs.Add(r.Int(0));
+            cdtocKeys.Add(DiscId.TryParse(r.Text(1), out var key) ? key : default);
+        }),
         ["mbdump/artist_credit_name"] = (5, r => creditNames.Add(new(r.Int(0), r.Int(1), r.Int(2), pool.Add(r.Text(3)), pool.Add(r.Text(4))))),
         ["mbdump/isrc"] = (3, r => isrcRows.Add((r.Int(1), pool.Add(r.Text(2))))),
         ["mbdump/genre"] = (3, r => genres.Add(Encoding.UTF8.GetString(r.Text(2)))),
@@ -118,6 +127,7 @@ public sealed class MusicBrainzBuilder
             mediums.Add(r.Int(0));
             mediumRows.Add(new(r.Int(1), r.Int(2), r.Int(3), r.Int(7), pool.Add(r.Text(4))));
         }),
+        ["mbdump/medium_cdtoc"] = (3, r => mediumCdtocs.Add((r.Int(1), r.Int(2)))),
         ["mbdump/medium_format"] = (2, r => formats[r.Int(0)] = Encoding.UTF8.GetString(r.Text(1))),
         ["mbdump/recording"] = (5, r =>
         {
@@ -148,10 +158,11 @@ public sealed class MusicBrainzBuilder
         ["mbdump/release_label"] = (4, r => releaseLabels.Add(new(r.Int(1), r.Int(2), r.Text(3) is var catalog && catalog.SequenceEqual("[none]"u8) ? 0 : pool.Add(catalog)))),
         ["mbdump/release_status"] = (2, r => statuses[r.Int(0)] = Lower(r.Text(1))),
         ["mbdump/script"] = (2, r => scripts[r.Int(0)] = Ascii(r.Text(1))),
-        ["mbdump/track"] = (9, r =>
+        // The last column says whether it's a data track, which a disc ID doesn't count.
+        ["mbdump/track"] = (12, r =>
         {
             trackGids.Add(Gid(r, 1));
-            trackRows.Add(new(r.Int(2), r.Int(3), r.Int(4), pool.Add(r.Text(5)), pool.Add(r.Text(6)), r.Int(8), r.Int(7)));
+            trackRows.Add(new(r.Int(2), r.Int(3), r.Int(4), pool.Add(r.Text(5)), pool.Add(r.Text(6)), r.Int(8), r.Int(7), r.Text(11).SequenceEqual("t"u8)));
         }),
     }, progress);
 
@@ -430,10 +441,31 @@ public sealed class MusicBrainzBuilder
         }
         mediumRows.Release();
 
+        // Disc IDs, by disc ID, each with a medium it's on.
+        {
+            var discEntries = new DiscEntry[mediumCdtocs.Count];
+            var at = 0;
+            foreach (var (mediumId, cdtocId) in mediumCdtocs)
+            {
+                var m = mediums.Find(mediumId);
+                var c = cdtocs.Find(cdtocId);
+                if (m < 0 || c < 0 || newMedium[m] < 0 || cdtocKeys[c].IsEmpty) continue;
+                var key = cdtocKeys[c];
+                discEntries[at++] = new DiscEntry { Hi = key.Hi, Mid = key.Mid, Lo = key.Lo, Medium = (uint)newMedium[m] };
+            }
+            Array.Resize(ref discEntries, at);
+            Array.Sort(discEntries);
+            Save(folder, "discs.bin", discEntries);
+            manifest.DiscIds = at;
+            mediumCdtocs.Release();
+            cdtocKeys.Release();
+        }
+
         // Tracks, by medium and then position.
         var trackOrder = GroupBy(trackRows, t => mediums.Find(t.Medium) is var m and >= 0 ? newMedium[m] : -1, mediumRecords.Length, out var trackFirst, out var trackCount);
         var trackRecords = new TrackRecord[trackOrder.Length];
         var trackRecording = new int[trackOrder.Length];
+        var trackData = new bool[trackOrder.Length];
         var trackTotal = 0;
         // The tracks' MBIDs, in the same order as tracks.bin, written as they come rather than held.
         using (var trackGidFile = new GidWriter(Path.Combine(folder, "track-gids.bin")))
@@ -452,6 +484,7 @@ public sealed class MusicBrainzBuilder
                     var recording = recordings.Find(row.Recording);
                     if (recording < 0) continue;
                     trackRecording[at] = recording;
+                    trackData[at] = row.Data;
                     trackGidFile.Add(trackGids[t]);
                     trackRecords[at++] = new TrackRecord
                     {
@@ -471,6 +504,8 @@ public sealed class MusicBrainzBuilder
         }
         trackRows.Release();
         trackGids.Release();
+        Save(folder, "toc-index.bin", TocIndex(mediumRecords, trackRecords.AsSpan(0, trackTotal), trackData, manifest));
+        trackData = [];
         // Tracks of recordings that aren't in the export are left out: the arrays are used as far as they're filled.
         Save(folder, "tracks.bin", trackRecords.AsSpan(0, trackTotal));
         Save(folder, "mediums.bin", mediumRecords);
@@ -557,6 +592,42 @@ public sealed class MusicBrainzBuilder
         manifest.BuildSeconds = Math.Round(watch.Elapsed.TotalSeconds, 1);
         File.WriteAllText(Path.Combine(folder, Manifest.FileName), JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }));
         return manifest;
+    }
+
+    /// <summary>The CD mediums (or those of no known format) whose every track is listed with its length, by how many
+    /// audio tracks they have and how long those are together: data tracks are left out, as a disc ID leaves them out.</summary>
+    private static TocEntry[] TocIndex(MediumRecord[] mediumRecords, ReadOnlySpan<TrackRecord> tracks, bool[] data, Manifest manifest)
+    {
+        var cd = new bool[manifest.Formats.Count];
+        cd[0] = true;
+        for (var f = 1; f < manifest.Formats.Count; f++)
+            cd[f] = manifest.Formats[f].Contains("CD", StringComparison.OrdinalIgnoreCase) || manifest.Formats[f].Contains("DualDisc", StringComparison.OrdinalIgnoreCase);
+        var entries = new List<TocEntry>();
+        for (var m = 0; m < mediumRecords.Length; m++)
+        {
+            ref readonly var medium = ref mediumRecords[m];
+            if (medium.Format >= cd.Length || !cd[medium.Format]) continue;
+            var first = (int)medium.TrackFirst;
+            var end = m + 1 < mediumRecords.Length ? (int)mediumRecords[m + 1].TrackFirst : tracks.Length;
+            // Every track listed: a medium missing some can't be compared with a disc.
+            if (end == first || end - first != medium.TrackCount) continue;
+            uint audio = 0;
+            long length = 0;
+            var known = true;
+            for (var t = first; t < end && known; t++)
+            {
+                if (data[t]) continue;
+                known = tracks[t].Length > 0;
+                audio++;
+                length += tracks[t].Length;
+            }
+            if (!known || audio is 0 or > 99 || length > uint.MaxValue) continue;
+            entries.Add(new TocEntry { Tracks = audio, Length = (uint)length, Medium = (uint)m });
+        }
+        var array = entries.ToArray();
+        Array.Sort(array);
+        manifest.TocMediums = array.Length;
+        return array;
     }
 
     /// <summary>Gives back the memory of columns let go, between the build's steps, so that they don't add up: the large

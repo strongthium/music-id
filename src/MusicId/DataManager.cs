@@ -406,7 +406,7 @@ internal sealed class DataManager(Settings settings, ServerState state, ILogger 
     {
         var store = state.MusicBrainz;
         var acoustId = state.AcoustId;
-        var mb = store is null ? null : new MusicBrainzData(store.Manifest.Export, store.RecordingCount, store.ReleaseCount);
+        var mb = store is null ? null : new MusicBrainzData(store.Manifest.Export, store.RecordingCount, store.ReleaseCount, store.Manifest.DiscIds);
         var replaying = acoustIdBuild;
         var downloading = downloadingBox;
         BuildProgress? progress = building is { } b
