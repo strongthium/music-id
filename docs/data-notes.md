@@ -166,6 +166,22 @@ artist together: the whole credit and each name in it. Each entry is a 64-bit ha
 sorted by hash with the most released recordings first under each: 41.3 million by title (0.5 GB), 55.0 million by
 title and artist (0.66 GB), 6.0 million releases by title and 7.8 million by title and artist (0.17 GB together).
 
+The disc files (build format 5) add 63 MB: `discs.bin` (34.6 MB) holds the 1,440,232 links from disc IDs to mediums,
+24 bytes each, from `cdtoc`'s 1,235,257 disc IDs; `toc-index.bin` (28.6 MB) the 2,383,706 CD mediums whose every track
+has a length, 12 bytes each. The build with them took 265 seconds, with a peak working set of 13.9 GB: no more than
+before.
+
+Checked on every 200th row of `cdtoc` (6,177 discs), using each disc's table of contents as a ripper reads it:
+
+| | |
+|---|---|
+| Disc ID made from the table of contents | the same as MusicBrainz's for 6,177 of 6,177 |
+| Found by disc ID | 6,138 of 6,177 (99.4%; the rest are tied to no medium in the export). Median 0.003 ms, 99th percentile 0.03 ms |
+| By track lengths alone, as if the disc ID weren't there | for the 6,024 whose own medium has every length: that medium first for 89.5%, in the top 25 for 95.9%; the first result of the same album (release group) for 94.8%. Median 0.7 ms, 99th percentile 4.1 ms, at most 26 ms (median 3,347 mediums of the length range compared) |
+
+A guess by track lengths misses when MusicBrainz's lengths for the disc are more than 3 seconds off its own (4% of
+those), and is often another pressing of the same album when it isn't the disc's own medium.
+
 ## AcoustID
 
 ### Where
