@@ -11,7 +11,7 @@ const string Usage = """
     music-id publish <folder> [--upload] [--upload-settings <file>] [settings]
     music-id upload <folder> [--upload-settings <file>] [settings] | upload --write-upload-settings [<file>]
     music-id service install [settings] | service uninstall [--data <folder>] [--yes]
-    music-id about | update [--yes] | help
+    music-id about | update [--yes] | version | help
 
     A song identification server: an HTTP API that answers from MusicBrainz and AcoustID data kept on this computer.
 
@@ -33,7 +33,9 @@ const string Usage = """
                          administrator)
       service uninstall  takes the service and the program away, and asks before it deletes the data
       about              who makes music-id, the data's licenses, and whether there's a newer version
-      update             installs the newer version, when there is one (asks first, unless --yes)
+      update             installs the newer version, when there is one (asks first, unless --yes).
+                         --update is the same
+      version            the version of this copy (--version is the same)
 
     Settings, kept in music-id.json in the data folder under the same names. Given here, they win for this run; a
     first start writes the file with them.
@@ -58,6 +60,13 @@ const string Usage = """
 
     The data has licenses of its own, which go with it: music-id about lists them.
     """;
+
+// The version alone, before anything is checked, so that it answers on any machine.
+if (args is ["version" or "--version"])
+{
+    Console.WriteLine($"music-id {Updater.RunningVersion.ToString(4)}");
+    return 0;
+}
 
 if (Platform.OpenSslProblem() is { } noOpenSsl)
 {
@@ -85,6 +94,7 @@ for (var i = 0; i < args.Length; i++)
             case "help" or "--help" or "-h": Console.WriteLine(Usage); return 0;
             case "--yes" or "-y": yes = true; break;
             case "--service": asService = true; break;
+            case "--update": command = "update"; break;
             case "serve" or "status" or "settings" or "refresh" or "about" or "update" when i == 0: command = args[i]; break;
             case "publish" when i == 0:
                 command = "publish";

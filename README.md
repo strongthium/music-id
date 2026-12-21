@@ -56,7 +56,11 @@ music-id refresh               refreshes the data now: asks the copy that's runn
 music-id service install       a service that starts with the machine (systemd on Linux, a Windows service)
 music-id service uninstall     takes it away again, and asks before deleting the data
 music-id about | update        who makes it, the data's licenses, and its newer version, if there is one
+music-id version               the version of this copy
 ```
+
+`--update` and `--version` are the same as `update` and `version`. `update --yes` installs the newer version without
+asking, for a script or a schedule.
 
 It builds its data from the downloaded MusicBrainz and AcoustID files: from music-id-fetch's folder, given with
 `--downloads`, or from the data folder's own. AcoustID's almost two decades of days it takes, unless told otherwise, as
